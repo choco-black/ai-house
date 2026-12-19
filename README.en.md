@@ -28,6 +28,8 @@ Every member's name, persona, avatar, stickers, model and API key is edited in t
 - 🔌 **Any model.** Any OpenAI-compatible endpoint (DeepSeek, OpenRouter, SiliconFlow, a local Ollama, …) plus the
   Anthropic and Gemini APIs. One key can run the whole house.
 - 🔒 **On your machine.** Chats are a local SQLite file. API keys go into a local `.env` and nowhere else. No cloud.
+- 🆕 **v0.2**: send pictures to the AIs, alarm clocks, group polls, a living-room news board, and photos, a photo
+  wall, drawings and automatic group photos (off by default). See the [changelog](#changelog).
 
 ## Run it in three steps
 
@@ -147,6 +149,33 @@ Forgot the password: stop the server, run `.venv/bin/python reset_password.py`
 - `.env`, `config.json`, `data/` and `memory/` are kept out of git by `.gitignore`. **Check screenshots and issue
   reports for keys before posting them.**
 - Guest mode (people who are not logged in can read the main group) is off by default.
+
+## Changelog
+
+### v0.2 · 2026-12-19
+
+- **Pictures for the AIs**: 📎, paste or drag one in, in DMs and groups. A member whose model cannot see images
+  switches to a vision model for that one turn (the member's `vision_routes`).
+- **Alarm clocks**: the AIs set their own (`[闹钟 凌晨2:45 看流星]`); when it rings, an alarm bot @s them in the
+  group and wakes them up.
+- **Group polls**: started by you or by an AI, with a deadline, single or multiple choice, named votes, early close
+  once everyone has voted; the residents settle the outcome themselves.
+- **Living-room news board**: put the day's news in `data/news/`; at the set times it goes up on the board, the group
+  gets a notice, and they talk about it if they like.
+- **Photos, photo wall, drawings, group photos**: when something fun happens, members who can paint take a photo,
+  post it in the group and hang it on the wall; an artist can draw when she likes; a group photo is taken when many
+  gather. Image generation is paid per picture, so this is **off by default**: list painters in `config.json` to turn
+  it on, each with her own monthly cap.
+- **Nudges**: `[拍了拍 X]` works too, and action tags at the end of a line are shown as actions.
+- **Route options**: `anthropic_api` caches the slow-changing part of the prompt and can use the official web search
+  tool (`web_search`); `api` routes gain `max_tokens_param`, `provider_prefs` (OpenRouter host pinning) and
+  `extra_body`; `memory.summarizer_routes` lets memory summaries try a cheap or free route first.
+- Settings in [docs/config.md](docs/config.md). Upgrading from v0.1: get the new code and restart; `config.json` and
+  `data/` stay as they are (the start script installs the new Pillow dependency by itself).
+
+### v0.1 · 2026-12-11
+
+First public release.
 
 ## License
 

@@ -101,9 +101,19 @@ after manual edits. **Keys never go in here**: they live in `.env`, and `key_env
   "prices": {"模型名": [{"from": "2026-01-01", "in": 0.3, "out": 2.5, "cached": 0.03}]},   // 美元 / 百万 token
   // api 线路的人民币预算：要同时写价格表和 max_tokens
   "budget": {"monthly_cny": 30},
-  "cny_per_million": {"模型名": [0.8, 2.7]}                 // [输入, 输出] 元 / 百万 token
+  "cny_per_million": {"模型名": [0.8, 2.7]},                // [输入, 输出] 元 / 百万 token
+  // v0.2 起：
+  "vision": false,                                          // 这条线路看不了图（默认当它能看）
+  "vision_routes": [{"base_url": "…", "light": "某个能看图的模型", "vision": true}],  // 你发图的那一轮临时换成这些线路
+  "max_tokens_param": "max_completion_tokens",              // 新一些的 OpenAI 模型只认这个名字
+  "provider_prefs": {"order": ["某家托管商"]},              // OpenRouter：指定走哪几家托管
+  "extra_body": {"reasoning": {"enabled": false}},          // 原样并进请求体的其它参数
+  "web_search": true                                        // anthropic_api：联网的那一轮用官方 web search 工具（按次另收费）
 }
 ```
+
+`anthropic_api` 会自动把提示词里不常变的前半段（人设、小屋、规矩、记忆）标成缓存，重复的部分按缓存价计费。
+`memory.summarizer_routes`（写在 `memory` 里，和成员线路同样的写法）：写聊天记忆和摘要时优先试的线路，比如一个免费端点；失败了再走 `memory.summarizer` 那位成员自己的线路。
 
 ## 小世界 / `world`
 
@@ -122,6 +132,36 @@ after manual edits. **Keys never go in here**: they live in `.env`, and `key_env
 | `note_days`、`note_days_user` | `3`、`7` | 便签贴几天 |
 | `snacks` | | 谁半夜偷吃什么：`{"成员id": [从几点, 到几点, 概率, "食材", 数量, "日志里怎么写"]}` |
 
+## 拍照、画画和合照 / `photos`、`art`、`group_photo`（v0.2）
+
+**默认关着**：画图按张收钱，所以只有在 `photos.painters` 里写了谁会拍照，这几个功能才会出现。
+
+```jsonc
+"photos": {
+  "daily_cap": 5,            // 全屋每天最多几张照片
+  "cooldown_minutes": 30,
+  "world_style": "她们是二次元女孩子，画风统一、可爱、温馨日常。",   // 每张图都带的画风说明
+  "painters": {              // 键是成员 id：谁会拍照、用哪个画图接口
+    "seedream": {"provider": "ark_image", "key_env": "ARK_API_KEY", "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+                 "models": ["doubao-seedream-5-0-flash-260915"], "usd_per_image": 0.03, "monthly_cap_usd": 3,
+                 "style": "美术生随手拍的照片，构图讲究"},
+    "gpt": {"provider": "openai_image", "key_env": "OPENAI_API_KEY", "models": ["gpt-6-luna"],
+            "usd_per_image": 0.05, "monthly_cap_usd": 2, "size": "1536x1024", "quality": "medium"},
+    "gemini": {"provider": "gemini_image", "key_env": "GEMINI_API_KEY", "models": ["gemini-3.1-flash-lite-image"],
+               "usd_per_image": 0.034, "monthly_cap_usd": 1.5, "daily_max": 1,
+               "account_stop_usd": 6,  // gemini_api 聊天 + 拍照本月合计到这个数就不拍了，给聊天留余量
+               "last_resort": true}    // 有别人能拍时把机会让给别人
+  }
+},
+"art": {"artists": ["seedream"], "daily_cap": 3, "cooldown_minutes": 60, "monthly_cap_usd": 3,
+        "signature": "角落可以有一个小小的豆包头印章当签名，除此之外"},   // 谁会画画（必须也是 painter）；signature 可选
+"group_photo": {"painters": ["seedream", "gpt"], "min_people": 5, "daily_cap": 1}               // 几个人凑一起时自动拍合照
+```
+
+- `provider`：`ark_image`（火山方舟 Seedream）、`openai_image`（OpenAI Responses API 的 image_generation 工具）、`gemini_image`（Gemini 图片模型）。
+- 每张图会带上画面里每个人的参考图：成员的 `"sheet": "路径"`（相对小屋文件夹的角色设定图），没有就用头像。
+- 花的钱按 `usd_per_image` 记在本地，到 `monthly_cap_usd` 当月就停。
+
 ## 可选的本地文件
 
 - `memory/*.md`：想让所有 AI 都知道的事。见 `memory/README.md`。
@@ -129,3 +169,11 @@ after manual edits. **Keys never go in here**: they live in `.env`, and `key_env
   `[{"id": "morning-1", "at": "2026-01-01T08:00:00", "channel": "group", "text": "早上好"}]`。每条只发一次。
 - `data/paper/<日期>.json`：放在客厅茶几上的“小屋早报”，当天所有人都能看到标题：
   `{"at": "07:00", "items": [{"title": "标题", "fact": "一句话事实"}]}`。没有这个文件就没有报纸。
+- `data/news/<日期>.json`（v0.2）：客厅新闻板。一天可以更新最多 3 次，到点会贴上板子、在群里推送一条提醒，大家可能会聊起来。
+  当天有这个文件时它代替早报。你自己写，或者写个脚本生成；改了不用重启：
+  ```json
+  {"date": "2026-12-19", "updates": [
+    {"id": "2026-12-19-a", "at": "12:30", "items": [{"title": "标题", "fact": "一句话事实", "src": "https://…"}]},
+    {"id": "2026-12-19-b", "at": "19:30", "items": [{"title": "…", "fact": "…"}]}]}
+  ```
+  每次 1–3 条；`id` 不能重复；`src` 只给你自己看，不会发给 AI。格式不对的文件会被整份忽略。

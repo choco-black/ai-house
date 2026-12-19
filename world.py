@@ -76,8 +76,9 @@ OUTINGS = [
     ("other", "出门转转", "🚶", r"", (50, 140), (6.5, 23), 5),
 ]
 OUT = {o[0]: o for o in OUTINGS}
+OUT["alarm"] = ("alarm", "闹钟", "⏰", r"", (0, 0), (0, 24), 0)  # not an outing: only for parse_when (spec 007)
 DEFAULT_HOUR = {"park": 16, "hike": 8.5, "movie": 19.5, "mall": 14, "eatout": 18.5, "cafe": 15, "library": 14, "museum": 10,
-                "sport": 7.5, "ktv": 20, "fun": 9, "night": 20.5, "stars": 21.5, "other": 15}
+                "sport": 7.5, "ktv": 20, "fun": 9, "night": 20.5, "stars": 21.5, "other": 15, "alarm": 7}
 CLOSED = {"hike": "这个点上不了山", "movie": "这个点电影院没场了", "museum": "这个点展馆已经关门了", "fun": "这个点游乐园进不去了",
           "night": "这个点夜市还没开", "stars": "天还亮着，看不到星星", "library": "这个点图书馆没开", "mall": "这个点商场没开"}
 WORKOUTS = {"claude": ["做了半小时瑜伽", "跟着视频拉伸了二十分钟"], "gpt": ["跟着视频跳了一段操", "做了一组普拉提"],
@@ -108,6 +109,8 @@ def init(server):
         end_by TEXT DEFAULT '', end_how TEXT DEFAULT '');
     CREATE TABLE IF NOT EXISTS plans(id INTEGER PRIMARY KEY AUTOINCREMENT, by TEXT, kind TEXT, what TEXT, at REAL,
         invited TEXT, yes TEXT, no TEXT, status TEXT, ts REAL);
+    CREATE TABLE IF NOT EXISTS alarms(id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT, at REAL, what TEXT,
+        status TEXT, ts REAL);
     """)
     _note_cols()
     try:
@@ -140,10 +143,17 @@ def names(ids):
 _browse_logged = {}
 
 
-def log(kind, actors, text):
+def log(kind, actors, text, *, commit=True):
     S.db.execute("INSERT INTO world_log(ts,kind,actors,text) VALUES(?,?,?,?)",
                  (time.time(), kind, ",".join(actors), text[:300]))
-    S.db.commit()
+    if commit:
+        S.db.commit()
+    hook = getattr(S, "on_world_log", None)  # spec 010: photo-worthy moments
+    if hook:
+        try:
+            hook(kind, actors, text)
+        except Exception as e:
+            print("[photo hook]", e)
     try:
         asyncio.get_running_loop().create_task(S.broadcast({"type": "world"}))
     except RuntimeError:
@@ -393,6 +403,9 @@ def mind(aid):
         lines.append("你肚子不太舒服，在房间躺着。")
     elif time.time() - float(S.kv_get("worked_out:" + aid) or 0) < 3 * 3600:
         lines.append("你今天刚练过，有点饿。")
+    clocks = alarms(aid)
+    if clocks:
+        lines.append("你定的闹钟：" + "；".join(f"#{a['id']} {when_text(a['at'])} {a['what']}" for a in clocks))
     mine = [p for p in plans() if p["by"] == aid or aid in p["invited"] + p["yes"] + p["no"]]
     if mine:
         lines.append("和你有关的约：" + "；".join(plan_line(p, aid) for p in mine[:3]))
@@ -609,12 +622,68 @@ def brief():
     pl = plans()[:4]
     if pl:
         out += "\n约好的事（回就写 [答应 编号] 或 [不去 编号 为什么]）：\n" + "\n".join(plan_line(p) for p in pl)
-    out += paper_text()
+    board = news_updates(S.house_now())
+    out += paper_text() if board is None else news_text(board)
     stuck = notes()[-8:]
     if stuck:
         out += ("\n冰箱门上贴着的便签（办完了、过时了，或者贴给你的事你做到了，就撕下来）：\n"
                 + "\n".join(note_line(n) for n in stuck))
     return out
+
+
+# ---------------------------------------------------------------- living-room news board
+# Optional: you (or a script of yours) write data/news/<house date>.json; see docs/config.md
+NEWS_GUIDANCE = "板上的事实是真的，聊起来别添板上没写的细节；想知道更多可以自己[上网]查，没兴趣也可以不提。"
+
+
+def news_updates(now):
+    """Return today's validated updates, or None to retain the old paper fallback."""
+    day = now.date().isoformat()
+    try:
+        document = json.loads((S.ROOT / "data" / "news" / f"{day}.json").read_text(encoding="utf-8-sig"))
+        updates = document["updates"]
+        if document["date"] != day or not isinstance(updates, list) or len(updates) > 3:
+            return None
+        result = []
+        seen = set()
+        for update in updates:
+            uid = update["id"]
+            at = update["at"]
+            items = update["items"]
+            if not isinstance(uid, str) or not uid.strip() or uid in seen:
+                return None
+            if not re.fullmatch(r"[0-2][0-9]:[0-5][0-9]", at):
+                return None
+            hour, minute = map(int, at.split(":"))
+            if not isinstance(items, list) or not 1 <= len(items) <= 3:
+                return None
+            public = []
+            for item in items:
+                title, fact = item["title"].strip(), item["fact"].strip()
+                if not title or not fact:
+                    return None
+                public.append({"title": title, "fact": fact})
+            seen.add(uid)
+            result.append((now.replace(hour=hour, minute=minute, second=0, microsecond=0), uid, public))
+        return sorted(result)
+    except (OSError, UnicodeError, ValueError, AttributeError, KeyError, TypeError):
+        return None
+
+
+def news_items(updates):
+    return [item for _, uid, items in reversed(updates or [])
+            if S.kv_get("news_post:" + uid) for item in items]
+
+
+def news_lines(items):
+    return "\n".join(f"{item['title']}——{item['fact']}" for item in items)
+
+
+def news_text(updates):
+    items = news_items(updates)
+    if not items:
+        return ""
+    return "\n客厅墙上的新闻板（今天贴的）\n" + news_lines(items) + "\n" + NEWS_GUIDANCE
 
 
 # ---------------------------------------------------------------- the house newspaper
@@ -1617,6 +1686,69 @@ def cancel_plan(aid, text):
     log("plan", [aid], f"{S.AGENTS[aid]['name']}取消了{when_text(p['at'])}的{OUT[p['kind']][1]}" + (f"：{why}" if why else "") + "。")
     for a in p["yes"]:
         tell(a, f"{S.AGENTS[aid]['name']}取消了{when_text(p['at'])}的{OUT[p['kind']][1]}")
+
+
+# ---------------------------------------------------------------- alarm clocks (spec 007)
+def alarms(aid=None, status="open"):
+    q, args = "SELECT * FROM alarms WHERE status=?", [status]
+    if aid:
+        q, args = q + " AND agent=?", args + [aid]
+    return [dict(r) for r in S.db.execute(q + " ORDER BY at", args)]
+
+
+def set_alarm(aid, text):
+    """[闹钟 时间 干嘛]. Returns the alarm id, or None."""
+    text = (text or "").strip()[:60]
+    at = parse_when(text, "alarm") if text else None
+    name = S.AGENTS[aid]["name"]
+    if not at:
+        log("alarm", [aid], f"{name}想定个闹钟，可是没定上（时间不对或已经过了）。")
+        return None
+    mine = alarms(aid)
+    if any(abs(a["at"] - at) < 600 for a in mine):
+        return None
+    if len(mine) >= 3:
+        return None
+    what = re.sub(r"(凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|夜里|今天|今早|今晚|明天|明早|明晚|后天|"
+                  r"(?:周|星期|礼拜)[一二三四五六日天]|\d{1,2}\s*[号日]|"
+                  r"(?:\d{1,2}|[一二两三四五六七八九十]{1,3})\s*[点:：时]\s*(?:半|一刻|三刻|\d{1,2})?\s*分?|"
+                  r"(?:\d+|[一二两三四五六七八九十半]+)\s*个?\s*(?:分钟|小时|钟头)\s*(?:后|以后|之后))", "", text).strip(" ，,。") or "起床"
+    cur = S.db.execute("INSERT INTO alarms(agent,at,what,status,ts) VALUES(?,?,?,?,?)", (aid, at, what[:30], "open", time.time()))
+    S.db.commit()
+    log("alarm", [aid], f"{name}定了{when_text(at)}的闹钟（{what[:30]}）。")
+    return cur.lastrowid
+
+
+def cancel_alarm(aid, text):
+    m = re.search(r"\d+", text or "")
+    mine = alarms(aid)
+    a = next((x for x in mine if not m or x["id"] == int(m.group())), None)
+    if not a:
+        return
+    S.db.execute("UPDATE alarms SET status='cancelled' WHERE id=?", (a["id"],))
+    S.db.commit()
+    log("alarm", [aid], f"{S.AGENTS[aid]['name']}把{when_text(a['at'])}的闹钟关了。")
+
+
+def due_alarms(now=None):
+    """Marks due alarms: returns the ones to ring now; more than 30 minutes late ones are missed silently."""
+    now = now or time.time()
+    ring = []
+    for a in alarms():
+        if a["at"] > now or a["agent"] not in S.AGENTS:
+            continue
+        late = now - a["at"] > 1800
+        S.db.execute("UPDATE alarms SET status=? WHERE id=?", ("missed" if late else "rung", a["id"]))
+        if late:
+            log("alarm", [a["agent"]], f"{S.AGENTS[a['agent']]['name']}{when_text(a['at'])}的闹钟没响（那会儿小屋关着）。", commit=False)
+        else:
+            ring.append(a)
+    S.db.commit()
+    return ring
+
+
+ALARM_GUIDANCE = ("（这是闹钟 bot 发的：上面被 @ 的人，你自己定的闹钟刚响了，你被叫醒了。"
+                  "想起来就照常说话、行动（比如去做你定闹钟要做的事）；想按掉接着睡，就写 [睡觉]。）")
 
 
 async def plans_tick():

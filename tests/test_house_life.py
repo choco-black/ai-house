@@ -17,7 +17,17 @@ from fastapi.testclient import TestClient
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def load():
+# The painters of the default cast, as in docs/config.md (photos are off unless config.json lists painters).
+PAINTERS_ON = {"photos": {"painters": {
+    "gemini": {"provider": "gemini_image", "key_env": "GEMINI_API_KEY", "models": ["m"], "usd_per_image": 0.034,
+               "monthly_cap_usd": 1.5, "daily_max": 1, "account_stop_usd": 6.0, "last_resort": True},
+    "seedream": {"provider": "ark_image", "key_env": "ARK_API_KEY", "models": ["m"], "usd_per_image": 0.03,
+                 "monthly_cap_usd": 3.0},
+    "gpt": {"provider": "openai_image", "key_env": "OPENAI_API_KEY", "models": ["m"], "usd_per_image": 0.05,
+            "monthly_cap_usd": 2.0}}}}
+
+
+def load(extra=None):
     temp = tempfile.TemporaryDirectory()
     home = Path(temp.name)
     for f in ("server.py", "world.py"):
@@ -26,6 +36,7 @@ def load():
     cfg = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))
     cfg["guest"] = {"chat": True, "world": True}
     cfg["timezone"] = "America/Chicago"
+    cfg.update(extra or {})
     (home / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
     (home / "static").mkdir()
     (home / "static" / "index.html").write_text("ok", encoding="utf-8")
