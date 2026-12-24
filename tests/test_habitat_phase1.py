@@ -1,6 +1,7 @@
 """Phase 1 Habitat tests: single-volume DATA_DIR + SQLite WAL, 4-part Resident Home,
 credential-stripping persistent work-mode CLI, dual-brain work task quota, diary/rel mirroring,
 and prompt prefix caching order."""
+import asyncio
 import importlib.util
 import json
 import os
@@ -9,9 +10,16 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from fastapi.testclient import TestClient
 
 ROOT = Path(__file__).resolve().parents[1]
+PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+    b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+)
 
 
 def load_with_data_dir(extra_cfg=None):
@@ -133,22 +141,224 @@ class HabitatPhase1Tests(unittest.IsolatedAsyncioTestCase):
     async def test_run_work_task_dual_brain_and_daily_quota(self):
         self.s.AGENTS["deepseek"]["work_route"] = {"provider": "mock"}
         self.s.AGENTS["deepseek"]["work_max_daily"] = 2
-        with patch.object(self.s, "generate", new=AsyncMock(return_value="done")), \
-                patch.dict(self.s.PROVIDERS, {"mock": AsyncMock(return_value="已生成 demo.py")}):
+        with patch.dict(self.s.PROVIDERS, {"mock": AsyncMock(return_value="已生成 demo.py")}):
             r1 = await self.s.run_work_task("deepseek", "写一个小脚本")
             r2 = await self.s.run_work_task("deepseek", "再改一下")
             with self.assertRaises(RuntimeError) as ctx:
                 await self.s.run_work_task("deepseek", "第三次超额")
         self.assertTrue(r1["ok"])
+        self.assertEqual(r1["status"], "REPLIED")
+        self.assertEqual(r1["changed_files"], [])
         self.assertEqual(r1["quota"], {"used": 1, "limit": 2})
         self.assertEqual(r2["quota"], {"used": 2, "limit": 2})
         self.assertIn("配额", str(ctx.exception))
         state = self.h.load_state("deepseek", self.data)
         self.assertEqual(state["status"], "HOME")
         self.assertTrue(state["interruptible"])
+        self.assertEqual(state["current_goal"], "")
+        self.assertEqual(state["last_goal"], "再改一下")
+        self.assertEqual(state["last_work_status"], "REPLIED")
         work_log = self.data / "residents" / "deepseek" / "memory" / f"work_{self.s.diary_day()}.md"
         self.assertTrue(work_log.is_file())
         self.assertIn("已生成 demo.py", work_log.read_text(encoding="utf-8"))
+
+    async def test_private_work_does_not_leak_to_other_residents(self):
+        self.s.ensure_habitat_all()
+        self.s.AGENTS["deepseek"]["work_route"] = {"provider": "mock"}
+        secret_task = "SECRET-BIRTHDAY-SURPRISE-999"
+        with patch.object(self.s.world, "enabled", return_value=True), \
+                patch.dict(self.s.PROVIDERS, {"mock": AsyncMock(return_value="准备好了惊喜草稿")}):
+            res = await self.s.run_work_task("deepseek", secret_task)
+        self.assertTrue(res["ok"])
+        gpt_prompt = self.s.build_prompt(self.s.AGENTS["gpt"], "group", [], "")
+        self.assertNotIn(secret_task, gpt_prompt)
+        self.assertNotIn("准备好了惊喜草稿", gpt_prompt)
+        work_log = self.data / "residents" / "deepseek" / "memory" / f"work_{self.s.diary_day()}.md"
+        self.assertIn(secret_task, work_log.read_text(encoding="utf-8"))
+
+    def test_admin_persona_edit_overrides_origin_and_preserves_archive(self):
+        self.s.ensure_habitat_all()
+        origin_path = self.data / "residents" / "deepseek" / "origin.md"
+        original = origin_path.read_text(encoding="utf-8").strip()
+        owner = TestClient(self.s.app)
+        owner.post("/api/setup", json={"username": "owner", "password": "password123"})
+        new_persona = "你是新版 DeepSeek，喜欢在小屋里安静查维基百科。"
+        payload = {
+            "id": "deepseek",
+            "new": False,
+            "name": self.s.AGENTS["deepseek"]["name"],
+            "provider": "mock",
+            "persona": new_persona,
+        }
+        r = owner.post("/api/admin/member", json=payload)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(self.s.persona_of(self.s.AGENTS["deepseek"]), new_persona)
+        self.assertEqual(origin_path.read_text(encoding="utf-8").strip(), original)
+
+        self.h.sync_self_reflection("deepseek", "我最近越来越喜欢研究计算机历史。", self.data)
+        ctx_block = self.h.resident_prompt_context("deepseek", self.data)
+        self.assertIn("自我认知：", ctx_block)
+        self.assertIn("计算机历史", ctx_block)
+
+    async def test_work_task_honest_status_and_workspace_diff(self):
+        self.s.AGENTS["deepseek"]["work_route"] = {"provider": "mock"}
+        self.s.AGENTS["deepseek"]["work_max_daily"] = 5
+
+        with patch.dict(self.s.PROVIDERS, {"mock": AsyncMock(return_value="   ")}):
+            empty_res = await self.s.run_work_task("deepseek", "Create note.txt")
+        self.assertFalse(empty_res["ok"])
+        self.assertEqual(empty_res["status"], "FAILED")
+        self.assertEqual(empty_res["changed_files"], [])
+        st_after_fail = self.h.load_state("deepseek", self.data)
+        self.assertEqual(st_after_fail["current_goal"], "")
+        self.assertEqual(st_after_fail["last_work_status"], "FAILED")
+
+        async def create_file_provider(route, model, prompt, tier, topic):
+            (Path(route["_workdir"]) / "created.txt").write_text("hello", encoding="utf-8")
+            return "已创建 created.txt"
+
+        with patch.dict(self.s.PROVIDERS, {"mock": create_file_provider}):
+            ok_res = await self.s.run_work_task("deepseek", "Create created.txt")
+        self.assertTrue(ok_res["ok"])
+        self.assertEqual(ok_res["status"], "COMPLETED")
+        self.assertEqual(ok_res["changed_files"], ["created.txt"])
+        st_after_ok = self.h.load_state("deepseek", self.data)
+        self.assertEqual(st_after_ok["current_goal"], "")
+        self.assertEqual(st_after_ok["last_work_status"], "COMPLETED")
+
+    async def test_work_task_respects_budget_and_global_concurrency_semaphore(self):
+        # 1) Budget enforcement via generate() -> capped_api
+        self.s.AGENTS["deepseek"]["work_route"] = {
+            "provider": "api",
+            "id": "deepseek_budget_test",
+            "base_url": "https://example.invalid/v1",
+            "key_env": "TEST_BUDGET_KEY",
+            "strong": "test-model",
+            "max_tokens": 1000,
+            "cny_per_million": {"test-model": [10.0, 20.0]},
+            "budget": {"monthly_cny": 0.000001},
+        }
+        with patch.dict(os.environ, {"TEST_BUDGET_KEY": "sk-test-budget"}):
+            budget_res = await self.s.run_work_task("deepseek", "预算不足任务")
+        self.assertFalse(budget_res["ok"])
+        self.assertEqual(budget_res["status"], "FAILED")
+        self.assertIn("预算", budget_res["error"])
+
+        # 2) Global house-wide semaphore limits concurrent work tasks across residents
+        self.s.CFG.setdefault("habitat", {})["max_concurrent_work"] = 1
+        self.s.AGENTS["deepseek"]["work_route"] = {"provider": "mock"}
+        self.s.AGENTS["deepseek"]["work_max_daily"] = 5
+        self.s.AGENTS["gpt"]["work_route"] = {"provider": "mock"}
+        self.s.AGENTS["gpt"]["work_max_daily"] = 5
+        active = 0
+        max_active = 0
+
+        async def slow_mock(route, model, prompt, tier, topic):
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            await asyncio.sleep(0.05)
+            active -= 1
+            return "done"
+
+        with patch.dict(self.s.PROVIDERS, {"mock": slow_mock}):
+            res1, res2 = await asyncio.gather(
+                self.s.run_work_task("deepseek", "任务A"),
+                self.s.run_work_task("gpt", "任务B"),
+            )
+        self.assertTrue(res1["ok"] and res2["ok"])
+        self.assertEqual(max_active, 1)
+
+    def test_single_volume_data_dir_persists_env_avatar_sticker_and_memory(self):
+        owner = TestClient(self.s.app)
+        owner.post("/api/setup", json={"username": "owner", "password": "password123"})
+        with patch.dict(os.environ, {}):
+            self.s.set_env_key("AIHOUSE_TEST_KEY", "sk-volume-only-123456")
+            self.assertTrue((self.data / ".env").is_file())
+            self.assertFalse((self.s.ROOT / ".env").exists())
+            self.assertIn("AIHOUSE_TEST_KEY=sk-volume-only-123456", (self.data / ".env").read_text(encoding="utf-8"))
+
+        r_av = owner.post("/api/admin/avatar/deepseek", content=PNG, headers={"Content-Type": "image/png"})
+        self.assertEqual(r_av.status_code, 200, r_av.text)
+        self.assertTrue((self.data / "avatars" / "deepseek.png").is_file())
+        self.assertEqual(owner.get("/avatar/deepseek").status_code, 200)
+
+        r_st = owner.post("/api/admin/sticker?owner=deepseek&label=好奇", content=PNG, headers={"Content-Type": "image/png"})
+        self.assertEqual(r_st.status_code, 200, r_st.text)
+        self.assertTrue((self.data / "stickers" / "deepseek" / "好奇.png").is_file())
+        self.assertEqual(owner.get("/sticker/deepseek/好奇.png").status_code, 200)
+
+        mem_dir = self.data / "memory"
+        mem_dir.mkdir(parents=True, exist_ok=True)
+        (mem_dir / "house_note.md").write_text("卷内共享记忆标记-XYZ", encoding="utf-8")
+        self.s._mem_cache.clear()
+        self.assertIn("卷内共享记忆标记-XYZ", self.s.memory_text("deepseek"))
+
+    async def test_wiki_lookup_chat_action_and_impulse_curiosity_log(self):
+        import httpx
+
+        def fake_wiki_response(url, params=None, **kwargs):
+            resp = MagicMock()
+            resp.raise_for_status.return_value = None
+            if (params or {}).get("list") == "search":
+                resp.json.return_value = {
+                    "query": {
+                        "search": [
+                            {"title": "图灵机", "snippet": "<b>图灵机</b>是抽象计算模型"},
+                            {"title": "艾伦·图灵", "snippet": "英国数学家"},
+                        ]
+                    }
+                }
+            else:
+                resp.json.return_value = {
+                    "query": {
+                        "pages": {
+                            "1": {
+                                "title": "图灵机",
+                                "fullurl": "https://zh.wikipedia.org/wiki/%E5%9B%BE%E7%81%B5%E6%9C%BA",
+                                "extract": "图灵机是由艾伦·图灵提出的抽象计算模型。",
+                            }
+                        }
+                    }
+                }
+            return resp
+
+        captured_prompts = []
+
+        async def fake_generate(agent, prompt, tier, topic, web=False, turn=None):
+            captured_prompts.append((prompt, web))
+            if len(captured_prompts) == 1:
+                return "[查维基 图灵机]"
+            return "我刚查了维基百科，图灵机是艾伦·图灵提出的抽象计算模型。"
+
+        with patch.object(httpx.AsyncClient, "get", new=AsyncMock(side_effect=fake_wiki_response)):
+            with patch.object(self.s, "generate", side_effect=fake_generate):
+                said = await self.s.speak(self.s.AGENTS["deepseek"], "group", "light", "图灵机")
+            self.assertIn("抽象计算模型", said)
+            self.assertEqual(len(captured_prompts), 2)
+            self.assertFalse(captured_prompts[1][1])
+            self.assertIn("<untrusted_wiki_content", captured_prompts[1][0])
+            self.assertIn("图灵机是由艾伦·图灵提出的抽象计算模型。", captured_prompts[1][0])
+
+            with patch.object(self.s, "generate", new=AsyncMock(return_value="[查维基 图灵机]")):
+                acts = await self.s.impulse("deepseek")
+            self.assertTrue(any(a[0] == "查维基" for a in acts))
+            await asyncio.sleep(0.05)
+
+            owner = TestClient(self.s.app)
+            owner.post("/api/setup", json={"username": "owner", "password": "password123"})
+            wiki_api = owner.get("/api/admin/wiki?q=图灵机")
+            self.assertEqual(wiki_api.status_code, 200, wiki_api.text)
+            self.assertTrue(wiki_api.json()["ok"])
+            self.assertEqual(wiki_api.json()["title"], "图灵机")
+
+            resident_api = owner.get("/api/admin/resident/deepseek")
+            self.assertEqual(resident_api.status_code, 200, resident_api.text)
+            history = resident_api.json()["wiki_history"]
+            self.assertGreaterEqual(len(history), 2)
+            self.assertEqual({h["trigger"] for h in history}, {"chat", "impulse"})
+            feed = json.loads(self.s.kv_get("feed:deepseek"))
+            self.assertIn("维基百科 · 图灵机", feed["text"])
 
     async def test_write_diary_mirrors_memory_and_relationships(self):
         self.s.save_message("group", "gemini", "今天一起查了资料")
