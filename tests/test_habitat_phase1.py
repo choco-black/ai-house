@@ -360,6 +360,29 @@ class HabitatPhase1Tests(unittest.IsolatedAsyncioTestCase):
             feed = json.loads(self.s.kv_get("feed:deepseek"))
             self.assertIn("维基百科 · 图灵机", feed["text"])
 
+    async def test_owner_says_returns_immediately_without_blocking_on_router(self):
+        async def slow_jev(text):
+            await asyncio.sleep(0.25)
+            return False, {aid: 1.0 for aid in self.s.AGENTS}
+
+        fake_round = AsyncMock(return_value=None)
+        started = asyncio.get_running_loop().time()
+        with patch.object(self.s, "jev_judgment", side_effect=slow_jev), \
+                patch.object(self.s, "run_round", new=fake_round):
+            await self.s.owner_says("group", "马上显示")
+            elapsed = asyncio.get_running_loop().time() - started
+            self.assertLess(elapsed, 0.1)
+            msgs = self.s.recent("group", 5)
+            self.assertEqual(msgs[-1]["sender"], "user")
+            self.assertEqual(msgs[-1]["text"], "马上显示")
+            await asyncio.sleep(0.35)
+        self.assertEqual(fake_round.await_count, 1)
+
+    def test_ws_norm_host_handles_proxy_origins(self):
+        self.assertEqual(self.s._norm_host("https://Demo-8765.app.github.dev:443/"), "demo-8765.app.github.dev")
+        self.assertEqual(self.s._norm_host("http://localhost:80"), "localhost")
+        self.assertEqual(self.s._norm_host("localhost:8765"), "localhost:8765")
+
     async def test_write_diary_mirrors_memory_and_relationships(self):
         self.s.save_message("group", "gemini", "今天一起查了资料")
         reply = (

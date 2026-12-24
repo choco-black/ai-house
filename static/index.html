@@ -797,15 +797,43 @@ function renderTyping(){
   $('typing').textContent = set.size ? [...set].map(nameOf).join('、') + ' 正在输入…' : '';
 }
 
+let wsWasOpen = false, syncTimer = null;
+function upsertMessage(m){
+  const list = (store[m.channel] ||= []);
+  if (m.id != null && list.some(x => x.id === m.id)) return false;
+  if (m.sender === 'user'){
+    const idx = list.findIndex(x => x._pending && x.sender === 'user' && x.text === m.text);
+    if (idx >= 0){ list[idx] = m; return true; }
+  }
+  list.push(m);
+  return true;
+}
+async function syncChat(c){
+  if (!c || !isChat(c)) return;
+  try {
+    const r = await api('/api/messages?channel=' + encodeURIComponent(c));
+    if (c !== channel || !isChat(channel)) return;
+    store[c] = r.messages; typing[c] = new Set(r.typing);
+    renderChannels(); renderLog(false); renderTyping();
+  } catch(e){}
+}
 function connect(){
   if (ws){ ws.onclose = null; ws.close(); }
   ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+  ws.onopen = () => {
+    if (syncTimer){ clearInterval(syncTimer); syncTimer = null; }
+    if (wsWasOpen && isChat(channel)) syncChat(channel);
+    wsWasOpen = true;
+  };
   ws.onmessage = async e => {
     const ev = JSON.parse(e.data);
+    if (ev.type === 'ping') return;
     if (ev.type === 'message'){
-      const m = ev.message; (store[m.channel] ||= []).push(m);
-      if (m.channel === channel) renderLog(m.sender === 'user'); else unread[m.channel] = true;
-      renderChannels();
+      const m = ev.message;
+      if (upsertMessage(m)){
+        if (m.channel === channel) renderLog(m.sender === 'user'); else unread[m.channel] = true;
+        renderChannels();
+      }
     } else if (ev.type === 'photo'){
       if (channel === 'house') loadPhotos();
     } else if (ev.type === 'poll'){
@@ -839,7 +867,11 @@ function connect(){
       if (channel.startsWith('g:') || channel === 'group') open(channel, false);
     }
   };
-  ws.onclose = e => { if (e.code === 4401) return boot(); setTimeout(connect, 2000); };
+  ws.onclose = e => {
+    if (e.code === 4401) return boot();
+    if (!syncTimer) syncTimer = setInterval(() => { if (isChat(channel)) syncChat(channel); }, 3000);
+    setTimeout(connect, 2000);
+  };
 }
 
 /* the member list, avatars or stickers changed (here or in another tab) */
@@ -1257,7 +1289,23 @@ async function sendText(text){
 async function send(){
   const text = box.value.trim(); if (!text) return;
   box.value = ''; grow(); hidePop();
-  if (!await sendText(text)) box.value = text;
+  const c = channel;
+  const tmp = {id: 'tmp-' + Date.now() + '-' + Math.random(), _pending: true, channel: c, sender: 'user', text, ts: Date.now() / 1000, tier: 'light'};
+  (store[c] ||= []).push(tmp);
+  renderChannels(); renderLog(true);
+  if (c.startsWith('dm:') && !(typing[c] && typing[c].size)){
+    $('typing').textContent = nameOf(c.slice(3)) + ' 正在思考…';
+  }
+  const ok = await sendText(text);
+  if (!ok){
+    const list = store[c] || [];
+    const idx = list.indexOf(tmp);
+    if (idx >= 0) list.splice(idx, 1);
+    renderChannels(); renderLog(false);
+    box.value = text; grow();
+    return;
+  }
+  if (!ws || ws.readyState !== 1) syncChat(c);
 }
 $('sendBtn').onclick = send;
 /* pictures (spec 008): scaled to <= 1536 px and sent as JPEG; the text in the box goes with it */

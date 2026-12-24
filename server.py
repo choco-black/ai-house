@@ -2939,16 +2939,20 @@ async def messages(request: Request, channel: str = "group"):
             "typing": [a for c, a in typing_now if c == channel]}
 
 
-async def owner_says(channel, text):
-    """A message from the owner: typed in the page, or written ahead in data/owner_schedule.json."""
-    await broadcast({"type": "message", "message": save_message(channel, "user", text)})
-    info = channel_info(channel)
+async def _dispatch_owner_round(channel, text, info):
     if info["kind"] == "dm":
         hard, _ = await jev_judgment(text) or heuristic_judgment(text)
         queue, tier = info["members"], ("strong" if hard or text.startswith("/认真") else "light")
         asyncio.create_task(run_round(channel, queue, tier, text.removeprefix("/认真").strip()))
     else:
         await start_group_round(channel, text, info["members"])
+
+
+async def owner_says(channel, text):
+    """A message from the owner: typed in the page, or written ahead in data/owner_schedule.json."""
+    await broadcast({"type": "message", "message": save_message(channel, "user", text)})
+    info = channel_info(channel)
+    asyncio.create_task(_dispatch_owner_round(channel, text, info))
 
 
 async def start_group_round(channel, text, members, *, restrict=False):
@@ -4235,11 +4239,27 @@ async def sticker_file(name: str, request: Request):
     return FileResponse(path, headers={"Cache-Control": "private, max-age=86400"})
 
 
+def _norm_host(raw):
+    val = str(raw or "").strip().lower()
+    if "://" in val:
+        val = val.split("://", 1)[1]
+    val = val.split("/", 1)[0].strip()
+    if val.endswith(":80"):
+        val = val[:-3]
+    elif val.endswith(":443"):
+        val = val[:-4]
+    return val
+
+
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
     origin = ws.headers.get("origin")
-    hosts = {ws.headers.get("host"), ws.headers.get("x-forwarded-host")}
-    if origin and origin.split("://", 1)[-1] not in hosts:  # another site's page may not use our cookie
+    hosts = {_norm_host(ws.headers.get("host"))}
+    for part in str(ws.headers.get("x-forwarded-host") or "").split(","):
+        if part.strip():
+            hosts.add(_norm_host(part))
+    hosts.discard("")
+    if origin and _norm_host(origin) not in hosts:  # another site's page may not use our cookie
         await ws.close(code=4403)
         return
     guest = not session_user(ws.cookies.get("sid"))
@@ -4256,7 +4276,10 @@ async def ws_endpoint(ws: WebSocket):
     try:
         await ws.send_json({"type": "house", "house": house_public()})
         while True:
-            await ws.receive_text()
+            try:
+                await asyncio.wait_for(ws.receive_text(), timeout=25)
+            except asyncio.TimeoutError:
+                await ws.send_json({"type": "ping"})
     except WebSocketDisconnect:
         pass
     finally:
