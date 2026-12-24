@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def load():
     temp = tempfile.TemporaryDirectory()
     home = Path(temp.name)
-    for f in ("server.py", "world.py"):
+    for f in ("server.py", "world.py", "habitat.py"):
         shutil.copy(ROOT / f, home)
     shutil.copytree(ROOT / "personas", home / "personas")
     cfg = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))

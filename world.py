@@ -640,7 +640,7 @@ def news_updates(now):
     """Return today's validated updates, or None to retain the old paper fallback."""
     day = now.date().isoformat()
     try:
-        document = json.loads((S.ROOT / "data" / "news" / f"{day}.json").read_text(encoding="utf-8-sig"))
+        document = json.loads((S.DATA_DIR / "news" / f"{day}.json").read_text(encoding="utf-8-sig"))
         updates = document["updates"]
         if document["date"] != day or not isinstance(updates, list) or len(updates) > 3:
             return None
@@ -693,7 +693,7 @@ def news_text(updates):
 def paper(day=None):
     day = day or S.house_now().strftime("%Y-%m-%d")
     try:
-        p = json.loads((S.ROOT / "data" / "paper" / f"{day}.json").read_text(encoding="utf-8-sig"))
+        p = json.loads((S.DATA_DIR / "paper" / f"{day}.json").read_text(encoding="utf-8-sig"))
         hh, mm = (int(v) for v in str(p.get("at", "07:00")).split(":")[:2])
     except Exception:
         return None

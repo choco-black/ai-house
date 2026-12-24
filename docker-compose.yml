@@ -1,11 +1,24 @@
-# docker compose up -d   then open http://127.0.0.1:8765
-# The whole folder is mounted, so your house (config.json, .env, data/, avatars, stickers) stays on your disk
-# and survives rebuilding the image.
 services:
   ai-house:
     build: .
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8765:8765"   # this computer only. Put a tunnel or reverse proxy in front before opening it up.
+      - "127.0.0.1:8765:8765"   # this computer only. Put a tunnel or reverse proxy (e.g. Tailscale / Cloudflare Tunnel) in front before opening it up.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - AIHOUSE_HOST=0.0.0.0
+      - AIHOUSE_PORT=8765
+      - AIHOUSE_DATA_DIR=/data
+      - AIHOUSE_CONFIG=/data/config.json
+      - PYTHONUNBUFFERED=1
+      # Shared package caches so per-resident workspaces don't duplicate hundreds of MB of dependencies
+      - UV_CACHE_DIR=/cache/uv
+      - PNPM_STORE_DIR=/cache/pnpm
     volumes:
-      - .:/app
+      - ./data:/data
+      - ./cache:/cache
+    # Guardrail: prevent a single runaway task or browser from exhausting the host
+    mem_limit: 3g
+    cpus: "1.8"

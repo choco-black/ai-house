@@ -1,0 +1,27 @@
+{
+  "name": "ai-house-lab",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "22"
+    },
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {}
+  },
+  "forwardPorts": [8765],
+  "portsAttributes": {
+    "8765": {
+      "label": "AI House",
+      "onAutoForward": "notify"
+    }
+  },
+  "postCreateCommand": "pip install -r requirements.txt && (test -f .env || cp .env.example .env)",
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "files.exclude": {
+          "**/__pycache__": true
+        }
+      }
+    }
+  }
+}

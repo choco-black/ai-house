@@ -30,7 +30,7 @@ PAINTERS_ON = {"photos": {"painters": {
 def load(extra=None):
     temp = tempfile.TemporaryDirectory()
     home = Path(temp.name)
-    for f in ("server.py", "world.py"):
+    for f in ("server.py", "world.py", "habitat.py"):
         shutil.copy(ROOT / f, home)
     shutil.copytree(ROOT / "personas", home / "personas")
     cfg = json.loads((ROOT / "config.example.json").read_text(encoding="utf-8"))

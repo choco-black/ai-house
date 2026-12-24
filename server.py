@@ -13,6 +13,7 @@ import random
 import re
 import secrets
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -29,6 +30,7 @@ from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSoc
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+import habitat
 import world
 
 # On a Japanese/Chinese-locale Windows console (or with stdout redirected to a log) print() of Chinese text raises
@@ -45,6 +47,11 @@ except Exception:  # pragma: no cover
     ZoneInfo = None
 
 ROOT = Path(__file__).parent
+_data_env = os.environ.get("AIHOUSE_DATA_DIR", "").strip()
+DATA_DIR = Path(_data_env).expanduser() if _data_env else ROOT / "data"
+if not DATA_DIR.is_absolute():
+    DATA_DIR = ROOT / DATA_DIR
+DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def load_env_file(path):
@@ -60,7 +67,16 @@ def load_env_file(path):
 
 
 load_env_file(ROOT / ".env")
-CONFIG_PATH = ROOT / os.environ.get("AIHOUSE_CONFIG", "config.json")
+load_env_file(DATA_DIR / ".env")
+_cfg_env = os.environ.get("AIHOUSE_CONFIG", "").strip()
+if _cfg_env:
+    _cfg_path = Path(_cfg_env).expanduser()
+    CONFIG_PATH = _cfg_path if _cfg_path.is_absolute() else ROOT / _cfg_path
+elif _data_env:
+    CONFIG_PATH = DATA_DIR / "config.json"
+else:
+    CONFIG_PATH = ROOT / "config.json"
+CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
 if not CONFIG_PATH.is_file() and CONFIG_PATH.name == "config.json":
     # First run: your own config.json (git ignores it) starts as a copy of the example. The page edits it from then on.
     shutil.copyfile(ROOT / "config.example.json", CONFIG_PATH)
@@ -95,9 +111,11 @@ HARD_HINTS = ("证明", "推导", "为什么", "原理", "分析", "比较", "�
               "代码", "算法", "计算", "积分", "方程", "论文", "详细", "解释一下", "怎么实现")
 
 # ---------------------------------------------------------------- storage
-(ROOT / "data").mkdir(exist_ok=True)
-db = sqlite3.connect(ROOT / "data" / "chat.db", check_same_thread=False)
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+db = sqlite3.connect(DATA_DIR / "chat.db", check_same_thread=False)
 db.row_factory = sqlite3.Row
+db.execute("PRAGMA journal_mode=WAL;")
+db.execute("PRAGMA busy_timeout=5000;")
 db.executescript("""
 CREATE TABLE IF NOT EXISTS users(name TEXT PRIMARY KEY, salt TEXT, hash TEXT);
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, name TEXT, created REAL);
@@ -135,7 +153,7 @@ def save_message(channel, sender, text, tier="light", *, commit=True):
 
 
 # ---------------------------------------------------------------- pictures from the owner
-UPLOAD_DIR = ROOT / "data" / "uploads"
+UPLOAD_DIR = DATA_DIR / "uploads"
 IMAGE_RX = re.compile(r"\[图片:([0-9a-f]{64})\]")
 IMAGE_MAX_BYTES = 4 * 1024 * 1024  # the page sends a JPEG it already scaled to <= 1536 px
 CURRENT_IMAGE = contextvars.ContextVar("current_image", default=None)  # Path of the picture this turn may see
@@ -854,7 +872,21 @@ def search_memory(aid, query, limit=8):
     return "\n".join(out)
 
 
+def ensure_habitat_all():
+    if CFG.get("habitat", {}).get("enabled", True) is False:
+        return
+    habitat.ensure_commons(DATA_DIR)
+    for aid, agent in AGENTS.items():
+        habitat.ensure_resident(aid, agent, DATA_DIR, ROOT)
+
+
 def persona_of(agent):
+    if CFG.get("habitat", {}).get("enabled", True) is not False:
+        origin = habitat.resident_dir(agent["id"], DATA_DIR) / "origin.md"
+        if origin.is_file():
+            text = origin.read_text(encoding="utf-8", errors="replace").strip()
+            if text:
+                return text
     f = ROOT / "personas" / (agent["id"] + ".md")
     return f.read_text(encoding="utf-8").strip() if f.is_file() else agent["persona"]
 
@@ -1011,6 +1043,9 @@ def build_prompt(agent, channel, history, extra=""):
     diary = recent_diary(aid)
     if diary:
         parts.append("【你最近几天的日记】你自己写的，只有你看得到：\n" + diary)
+    hab = habitat.resident_prompt_context(aid, DATA_DIR) if CFG.get("habitat", {}).get("enabled", True) is not False else ""
+    if hab:
+        parts.append(hab)
     parts.extend((current, home, me, feed))
     if info["kind"] in ("main", "group"):
         parts.append(poll_prompt(channel, aid))
@@ -1214,31 +1249,51 @@ def find(name):
     raise RuntimeError(f"找不到命令 {name}")
 
 
-def run_cli(build, timeout, keep_env=False, meta=None, omit_openai_key=False, extra_env=None):
-    """build(workdir) -> (args, stdin text or None, output file or None). Runs in an empty temp folder."""
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
-        args, stdin_text, out_file = build(Path(work))
-        # claude keeps its own login variables; only the "running inside Claude Code" markers are dropped
-        drop = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT") if keep_env else ("CLAUDE", "ANTHROPIC")
-        env = {k: v for k, v in os.environ.items() if not k.startswith(drop)}
-        if omit_openai_key:
-            env.pop("OPENAI_API_KEY", None)
-        for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):  # agy stays on the subscription login
-            env.pop(name, None)
-        env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
-        if extra_env:  # e.g. the Claude API credit key for one claude -p call; never put into os.environ
-            env.pop("ANTHROPIC_AUTH_TOKEN", None)
-            env.update(extra_env)
-        p = subprocess.Popen([find(args[0])] + args[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-                             cwd=work, env=env)
+def run_cli(build, timeout, keep_env=False, meta=None, omit_openai_key=False, extra_env=None, workdir=None, resident_id=None):
+    """build(workdir) -> (args, stdin text or None, output file or None).
+
+    When workdir is None, runs in an ephemeral temp folder (chat mode).
+    When workdir is provided, runs inside that persistent folder with a credential-stripped work env.
+    """
+    def _exec(work: Path):
+        args, stdin_text, out_file = build(work)
+        if workdir is not None:
+            env = habitat.build_work_env(
+                os.environ,
+                aid=resident_id or "",
+                data_dir=DATA_DIR,
+                keep_claude_auth=keep_env,
+                extra_env=extra_env,
+            )
+        else:
+            # claude keeps its own login variables; only the "running inside Claude Code" markers are dropped
+            drop = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT") if keep_env else ("CLAUDE", "ANTHROPIC")
+            env = {k: v for k, v in os.environ.items() if not k.startswith(drop)}
+            if omit_openai_key:
+                env.pop("OPENAI_API_KEY", None)
+            for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):  # agy stays on the subscription login
+                env.pop(name, None)
+            env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+            if extra_env:  # e.g. the Claude API credit key for one claude -p call; never put into os.environ
+                env.pop("ANTHROPIC_AUTH_TOKEN", None)
+                env.update(extra_env)
+        popen_kwargs = dict(
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace", cwd=work, env=env,
+        )
+        if os.name != "nt":
+            popen_kwargs["start_new_session"] = True
+        p = subprocess.Popen([find(args[0])] + args[1:], **popen_kwargs)
         try:
             out, err = p.communicate(stdin_text, timeout=timeout)
         except subprocess.TimeoutExpired:
             if os.name == "nt":  # the CLIs are wrappers around node: kill the whole tree
                 subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
             else:
-                p.kill()
+                try:
+                    os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+                except OSError:
+                    p.kill()
             try:
                 p.communicate(timeout=5)
             except Exception:
@@ -1252,6 +1307,13 @@ def run_cli(build, timeout, keep_env=False, meta=None, omit_openai_key=False, ex
             return Path(out_file).read_text(encoding="utf-8")
         return out
 
+    if workdir is not None:
+        persistent = Path(workdir)
+        persistent.mkdir(parents=True, exist_ok=True)
+        return _exec(persistent)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
+        return _exec(Path(work))
+
 
 def cli_timeout(route):
     return route.get("timeout", CFG.get("cli_timeout", 180))
@@ -1263,6 +1325,9 @@ CLAUDE_CHAT_SYSTEM = ("You are one of the residents of a shared house chat. The 
 
 async def gen_claude_cli(route, model, prompt, tier, topic):
     pic = CURRENT_IMAGE.get()
+    is_work = route.get("_mode") == "work" and bool(route.get("_workdir"))
+    workdir = route.get("_workdir") if is_work else None
+    resident_id = route.get("_resident_id") if is_work else None
 
     def build(work):
         nonlocal prompt
@@ -1270,6 +1335,19 @@ async def gen_claude_cli(route, model, prompt, tier, topic):
             shutil.copy(pic, work / "image.jpg")
             if "image.jpg：先用 Read" not in prompt:
                 prompt = prompt + "\n\n（图片文件就是当前目录下的 image.jpg：先用 Read 工具打开它看一眼，再回复。）"
+        if is_work:
+            args = ["claude", "-p", "--output-format", "json",
+                    "--setting-sources", "project", "--disable-slash-commands", "--permission-mode", "dontAsk",
+                    "--max-turns", str(route.get("work_max_turns", 12))]
+            if model:
+                args += ["--model", model]
+            allowed = ["Read", "Write", "Edit", "Glob", "Grep", "Bash"]
+            if route.get("_web"):
+                allowed += ["WebSearch", "WebFetch"]
+            args += ["--allowedTools", *allowed]
+            if not route.get("_web"):
+                args += ["--disallowedTools", "WebSearch", "WebFetch"]
+            return args, prompt, None
         args = ["claude", "-p", "--output-format", "json", "--no-session-persistence",
                 "--setting-sources", "project", "--disable-slash-commands", "--permission-mode", "dontAsk"]
         if "claude_lean" not in _cli_off:
@@ -1288,10 +1366,12 @@ async def gen_claude_cli(route, model, prompt, tier, topic):
 
     async def call(extra_env=None):
         more = {"extra_env": extra_env} if extra_env else {}
+        if is_work:
+            more.update({"workdir": workdir, "resident_id": resident_id})
         try:
             return json.loads(await asyncio.to_thread(run_cli, build, cli_timeout(route), True, **more))
         except RuntimeError as e:
-            if "claude_lean" in _cli_off or "超过" in str(e) or not re.search(r"unknown option|system-prompt|strict-mcp", str(e), re.I):
+            if is_work or "claude_lean" in _cli_off or "超过" in str(e) or not re.search(r"unknown option|system-prompt|strict-mcp", str(e), re.I):
                 raise
             _cli_off.add("claude_lean")  # this CLI build does not take the lean flags: go on without them
             print("[claude] lean flags rejected, continuing without them:", str(e)[:160])
@@ -1314,19 +1394,30 @@ def gpt_effort(route, tier):
 
 async def gen_codex_cli(route, model, prompt, tier, topic):
     pic = CURRENT_IMAGE.get()
+    is_work = route.get("_mode") == "work" and bool(route.get("_workdir"))
+    workdir = route.get("_workdir") if is_work else None
+    resident_id = route.get("_resident_id") if is_work else None
 
     def build(work):
-        args = ["codex", "-C", str(work), "-a", "never", "-s", "read-only"]
+        sandbox_flag = "workspace-write" if is_work else "read-only"
+        args = ["codex", "-C", str(work), "-a", "never", "-s", sandbox_flag]
         if model:
             args += ["-m", model]
+        out_path = work / ".sessions" / "last_work_reply.md" if is_work else work / "reply.md"
+        if is_work:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+        extra_exec = [] if is_work else ["--ephemeral"]
         args += ["-c", "model_reasoning_effort=" + gpt_effort(route, tier)] \
             + (["--search"] if route.get("_web") else []) + [
                  "exec", *(["--image", str(shutil.copy(pic, work / "image.jpg"))] if pic else []),
-                 "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
-                 "-o", str(work / "reply.md"), "--color", "never", "-"]
-        return args, prompt, work / "reply.md"
+                 *extra_exec, "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
+                 "-o", str(out_path), "--color", "never", "-"]
+        return args, prompt, out_path
     meta = {}
-    text = await asyncio.to_thread(run_cli, build, cli_timeout(route), False, meta, omit_openai_key=True)
+    cli_kwargs = {"omit_openai_key": True}
+    if is_work:
+        cli_kwargs.update({"workdir": workdir, "resident_id": resident_id})
+    text = await asyncio.to_thread(run_cli, build, cli_timeout(route), False, meta, **cli_kwargs)
     m = re.search(r"tokens used\D{0,12}([\d,]+)", meta.get("raw", ""), re.I)
     if m:  # codex prints one total; what the reply itself took is estimated and the rest counted as input
         total, out_est = int(m.group(1).replace(",", "")), rough_tokens(text)
@@ -1429,6 +1520,9 @@ def _text_of(obj):
 
 async def gen_agy_cli(route, model, prompt, tier, topic):
     stream = len(prompt) > 24000  # Windows command-line limit: long prompts go by stdin
+    is_work = route.get("_mode") == "work" and bool(route.get("_workdir"))
+    workdir = route.get("_workdir") if is_work else None
+    resident_id = route.get("_resident_id") if is_work else None
 
     def build(work):
         args = ["agy"]
@@ -1442,7 +1536,8 @@ async def gen_agy_cli(route, model, prompt, tier, topic):
             line = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
             return args + ["--input-format", "stream-json", "--output-format", "stream-json"], line, None
         return args + ["--output-format", "json", "-p", prompt], None, None
-    out = await asyncio.to_thread(run_cli, build, cli_timeout(route) + 60)
+    cli_kwargs = {"workdir": workdir, "resident_id": resident_id} if is_work else {}
+    out = await asyncio.to_thread(run_cli, build, cli_timeout(route) + 60, **cli_kwargs)
     objs = []
     for chunk in ([out] if not stream else out.splitlines()):
         try:
@@ -2284,6 +2379,63 @@ def diary_day():
     return (house_now() - timedelta(hours=6)).strftime("%Y-%m-%d")
 
 
+def resolve_work_route(agent):
+    """Resolve the agent's work-mode route (dual-brain: API chat_route + CLI work_route)."""
+    override = agent.get("work_route")
+    if isinstance(override, dict) and override:
+        return {**agent, **override}
+    return dict(agent)
+
+
+async def run_work_task(aid, task, *, web=False):
+    """Run a persistent workspace task for one resident with lock, state transitions, and daily quota."""
+    if aid not in AGENTS:
+        raise ValueError(f"没有这个成员：{aid}")
+    agent = AGENTS[aid]
+    day = diary_day()
+    allowed, used, limit = habitat.check_and_reserve_work_quota(aid, agent, CFG, DATA_DIR, day)
+    if not allowed:
+        raise RuntimeError(f"今日工作配额已用完（{used}/{limit}）")
+    workdir = habitat.workspace_dir(aid, DATA_DIR)
+    route = resolve_work_route(agent)
+    route.update({"_mode": "work", "_workdir": str(workdir), "_resident_id": aid, "_web": web})
+    model = model_list(route, "strong")[0] if model_list(route, "strong") else ""
+    provider = PROVIDERS.get(route.get("provider"))
+    if provider is None:
+        raise RuntimeError(f"不认识的线路类型 {route.get('provider')}")
+    prompt = (
+        persona_of(agent)
+        + f"\n\n【工作任务】你在自己的持久化私人工作区（{workdir}）中执行任务。\n"
+        + f"当前任务：{task}\n"
+        + "完成后用简短中文总结你做了什么、改了或生成了哪些文件。"
+    )
+    async with locks.setdefault(aid, asyncio.Lock()):
+        state = habitat.load_state(aid, DATA_DIR, agent)
+        state["status"] = "WORKING"
+        state["interruptible"] = False
+        state["current_goal"] = str(task).strip()[:200]
+        habitat.save_state(aid, state, DATA_DIR)
+        try:
+            text = (await provider(route, model, prompt, "strong", task) or "").strip()
+            if route.get("provider") != "mock" or CFG.get("count_mock"):
+                record_usage(agent, route, route.get("_answered_model", model), prompt, text)
+            habitat.record_work_log(aid, day, task, text, DATA_DIR)
+            if world.enabled():
+                world.log("work", [aid], f"{agent['name']}在工作区完成了一项任务：{str(task).strip()[:60]}")
+            return {
+                "ok": True,
+                "agent": aid,
+                "workspace": str(workdir),
+                "summary": text,
+                "quota": {"used": used, "limit": limit},
+            }
+        finally:
+            cur = habitat.load_state(aid, DATA_DIR, agent)
+            cur["status"] = "HOME"
+            cur["interruptible"] = True
+            habitat.save_state(aid, cur, DATA_DIR)
+
+
 async def write_diary(aid, day):
     start = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=house_now().tzinfo).timestamp() + 6 * 3600
     chans = agent_channels(aid)
@@ -2311,6 +2463,8 @@ async def write_diary(aid, day):
         m2 = re.match(r"^\s*心情\s*[:：]\s*(.+)$", ln)
         if m:
             world.set_rel(aid, m.group(1), m.group(2))
+            if CFG.get("habitat", {}).get("enabled", True) is not False:
+                habitat.sync_relationship(aid, m.group(1), m.group(2), DATA_DIR, source="diary", day=day)
         elif m2:
             world.set_mood(aid, m2.group(1))
         else:
@@ -2326,6 +2480,8 @@ async def write_diary(aid, day):
     if text:
         db.execute("INSERT OR REPLACE INTO diary(agent,day,text,ts) VALUES(?,?,?,?)", (aid, day, text, time.time()))
         db.commit()
+        if CFG.get("habitat", {}).get("enabled", True) is not False:
+            habitat.sync_diary(aid, day, text, DATA_DIR)
     kv_set(f"diary:{aid}:{day}", "done")
 
 
@@ -2456,6 +2612,7 @@ def reload_members():
         db.commit()
     _mem_cache.clear()
     refresh_house()
+    ensure_habitat_all()
     return newcomers
 
 
@@ -2479,6 +2636,7 @@ async def life_loop():
 @asynccontextmanager
 async def lifespan(_app):
     ensure_ai_group()
+    ensure_habitat_all()
     refresh_house()
     task = asyncio.create_task(life_loop())
     yield
@@ -3609,7 +3767,7 @@ async def send(request: Request):
 
 
 # ---------------------------------------------------------------- the owner's scheduled posts
-OWNER_SCHEDULE = ROOT / "data" / "owner_schedule.json"
+OWNER_SCHEDULE = DATA_DIR / "owner_schedule.json"
 
 
 def owner_schedule():
@@ -4181,7 +4339,7 @@ async def admin_member_remove(aid: str, request: Request):
         for group in CFG.get("close_groups", {}).get("groups", []):
             if aid in group:
                 group.remove(aid)
-        attic = ROOT / "data" / "removed" / f"{aid}-{int(time.time())}"
+        attic = DATA_DIR / "removed" / f"{aid}-{int(time.time())}"
         for src in [ROOT / "personas" / f"{aid}.md", STICKER_DIR / aid] + [AVATAR_DIR / (aid + ext) for ext in IMAGE_TYPES.values()]:
             if src.exists():
                 attic.mkdir(parents=True, exist_ok=True)
@@ -4289,6 +4447,41 @@ def sticker_label(raw):
     return label
 
 
+@app.get("/api/admin/resident/{aid}")
+async def admin_resident_info(aid: str, request: Request):
+    require_user(request)
+    if aid not in AGENTS:
+        raise HTTPException(404, "没有这个成员")
+    habitat.ensure_resident(aid, AGENTS[aid], DATA_DIR, ROOT)
+    c_base = habitat.ensure_commons(DATA_DIR)
+    return {
+        "agent": aid,
+        "state": habitat.load_state(aid, DATA_DIR, AGENTS[aid]),
+        "workspace_files": habitat.list_workspace_files(aid, DATA_DIR, limit=100),
+        "commons": {
+            sub: sorted(p.name for p in (c_base / sub).iterdir() if not p.name.startswith("."))[:50]
+            for sub in ("board", "shared", "projects")
+        },
+    }
+
+
+@app.post("/api/admin/work")
+async def admin_work(request: Request):
+    require_user(request)
+    body = await request.json()
+    aid = str(body.get("agent", "")).strip()
+    task = str(body.get("task", "")).strip()
+    web = bool(body.get("web", False))
+    if aid not in AGENTS:
+        raise HTTPException(404, "没有这个成员")
+    if not task:
+        raise HTTPException(400, "task 不能为空")
+    try:
+        return await run_work_task(aid, task, web=web)
+    except RuntimeError as e:
+        raise HTTPException(429, str(e))
+
+
 @app.get("/api/admin/stickers")
 async def admin_stickers(request: Request):
     require_user(request)
@@ -4327,7 +4520,7 @@ async def admin_sticker_remove(request: Request):
     name = str((await request.json()).get("file", ""))
     if name not in sticker_index().values():
         raise HTTPException(404, "没有这个表情")
-    attic = ROOT / "data" / "removed" / "stickers"
+    attic = DATA_DIR / "removed" / "stickers"
     attic.mkdir(parents=True, exist_ok=True)
     shutil.move(str(STICKER_DIR / name), str(attic / f"{int(time.time())}-{name.replace('/', '-')}"))
     await broadcast({"type": "stickers"})

@@ -17,7 +17,7 @@ class TokenSavingTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(tmp.cleanup)
         home = Path(tmp.name)
         shutil.copy(root / "server.py", home)
-        for extra in ("world.py",):
+        for extra in ("world.py", "habitat.py"):
             if (root / extra).exists():
                 shutil.copy(root / extra, home)
         cfg = json.loads((root / "config.example.json").read_text(encoding="utf-8"))

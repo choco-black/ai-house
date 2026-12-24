@@ -16,7 +16,7 @@ def load_server(guest=None):
     root = Path(__file__).resolve().parents[1]
     tmp = tempfile.TemporaryDirectory()
     home = Path(tmp.name)
-    for f in ("server.py", "world.py"):
+    for f in ("server.py", "world.py", "habitat.py"):
         shutil.copy(root / f, home)
     cfg = json.loads((root / "config.example.json").read_text(encoding="utf-8"))
     cfg["guest"] = guest if guest is not None else {"chat": True, "world": True, "main": True}

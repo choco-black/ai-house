@@ -3,6 +3,7 @@
 config.json
 config.json.tmp
 data/
+cache/
 memory/*
 !memory/README.md
 
