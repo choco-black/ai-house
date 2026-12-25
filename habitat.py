@@ -241,6 +241,28 @@ def record_work_log(
     return _atomic_write_text(path, existing + entry)
 
 
+def list_work_logs(aid: str, data_dir: Path, limit: int = 10) -> list[dict]:
+    """Return recent private work_*.md logs for a resident, newest-first by filename."""
+    mem_dir = resident_dir(aid, data_dir) / "memory"
+    if not mem_dir.is_dir():
+        return []
+    files = sorted(
+        (p for p in mem_dir.glob("work_*.md") if p.is_file()),
+        key=lambda p: p.name,
+        reverse=True,
+    )
+    out: list[dict] = []
+    for f in files[: max(1, int(limit))]:
+        try:
+            st = f.stat()
+            text = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        day = f.stem[5:] if f.stem.startswith("work_") else f.stem
+        out.append({"day": day, "file": f.name, "size": st.st_size, "preview": text[:600]})
+    return out
+
+
 def check_and_reserve_work_quota(
     aid: str,
     agent: dict,

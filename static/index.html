@@ -452,7 +452,7 @@ const api = async (path, body) => {
 let guest = false, mainPublic = true, guestWorld = false, guestChatEnabled = false, guestMainVisible = false, links = [];
 let agents = [], byId = {}, groups = [], channel = 'group', info = null, me = '', myAvatar = false, ws, houseData = null, pubTimer = null, stickers = {};
 let former = {}, avVer = 0, needModels = false;
-const store = {}, unread = {}, typing = {}, polls = {}, pollPick = {};
+const store = {}, unread = {}, typing = {}, activities = {}, polls = {}, pollPick = {};
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const ICON = {sleeping:'💤', working:'💻', eating:'🍚', gaming:'🎮', chatting:'💬', relaxing:'☕', whispering:'🤫', shopping:'🛒', cooking:'🍳', outing:'🚶', exercising:'🏋️', unwell:'🤢'};
 const WORD = {sleeping:'睡觉中', working:'工作中', eating:'吃饭中', gaming:'打游戏', chatting:'聊天中', relaxing:'休息中', whispering:'说悄悄话', shopping:'出门买菜', cooking:'做饭中', outing:'出门玩', exercising:'健身中', unwell:'不舒服'};
@@ -792,9 +792,13 @@ function renderLog(jump){
   if (!guest) log.querySelectorAll('[data-pat] > .av').forEach(a => a.ondblclick = () => pat(a.parentElement.dataset.pat));
   if (jump || near){ log.scrollTop = log.scrollHeight; log.querySelectorAll('img.stk,img.pic').forEach(i => i.onload = () => log.scrollTop = log.scrollHeight); }
 }
+const ACT_TEXT = {wiki:'正在查维基', web:'正在上网查资料', search:'正在翻聊天记录', work:'正在工作区干活', diary:'正在写日记'};
 function renderTyping(){
   const set = typing[channel] || new Set();
-  $('typing').textContent = set.size ? [...set].map(nameOf).join('、') + ' 正在输入…' : '';
+  const acts = Object.values(activities).filter(a => a.kind && (!a.channel || a.channel === channel))
+    .map(a => `${nameOf(a.agent)} ${ACT_TEXT[a.kind] || '正在忙'}${a.detail ? '：' + a.detail.slice(0, 24) : ''}…`);
+  if (acts.length) $('typing').textContent = acts.join(' · ');
+  else $('typing').textContent = set.size ? [...set].map(nameOf).join('、') + ' 正在输入…' : '';
 }
 
 let wsWasOpen = false, syncTimer = null;
@@ -841,6 +845,9 @@ function connect(){
     } else if (ev.type === 'typing'){
       const s = (typing[ev.channel] ||= new Set()); ev.on ? s.add(ev.agent) : s.delete(ev.agent);
       if (ev.channel === channel) renderTyping();
+    } else if (ev.type === 'activity'){
+      if (ev.kind) activities[ev.agent] = ev; else delete activities[ev.agent];
+      if (isChat(channel)) renderTyping();
     } else if (ev.type === 'house'){
       if (ev.house.agents.some(a => !byId[a.id])){
         const [state, set] = await Promise.all([api('/api/state'), api('/api/stickers')]);
