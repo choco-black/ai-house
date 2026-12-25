@@ -3,353 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#1e2022" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#fcfaf5" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#191b1f" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="AI 小屋">
-<title>AI 小屋</title>
-<style>
-:root{
-  --bg:#f3f1ec; --panel:#fbfaf7; --line:#e3dfd6; --ink:#24221e; --mute:#8b867b;
-  --bubble:#ffffff; --mine:#2f6f5e; --mine-ink:#fff; --accent:#2f6f5e; --hover:#efece5; --warn:#b4532a;
-  --floor:#f7f3e9; --night:#e4e3ee; --phone:#1f2226;
-}
-@media (prefers-color-scheme: dark){
-  :root{ --bg:#17181a; --panel:#1e2022; --line:#2e3134; --ink:#e9e7e2; --mute:#8d9095;
-    --bubble:#26292c; --mine:#3d8a75; --mine-ink:#fff; --accent:#5fb39c; --hover:#25282b; --warn:#e08a5e;
-    --floor:#232527; --night:#1a1b26; --phone:#0e0f11; }
-}
-*{box-sizing:border-box}
-html,body{height:100%;margin:0}
-body{background:var(--bg);color:var(--ink);font:15px/1.55 -apple-system,"PingFang SC","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif}
-button,input,textarea{font:inherit;color:inherit}
-.hidden{display:none !important}
-
-/* visitor page */
-#public{min-height:100%;display:flex;flex-direction:column}
-.pubhead{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--line);background:var(--panel)}
-.pubhead b{font-size:17px}
-.pubhead span{color:var(--mute);font-size:13px;margin-left:10px}
-.ghost{border:1px solid var(--line);background:none;border-radius:8px;padding:6px 14px;cursor:pointer}
-.ghost:hover{background:var(--hover)}
-
-/* login + dialogs */
-#gate{height:100%;display:grid;place-items:center;padding:16px}
-.card{width:min(380px,100%);background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:26px 24px}
-.card h1{font-size:19px;margin:0 0 4px}
-.card p{margin:0 0 16px;color:var(--mute);font-size:13px}
-.card label{display:block;font-size:13px;color:var(--mute);margin:12px 0 4px}
-.card input[type=text],.card input[type=password],.card input:not([type]),.card textarea{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
-.card input:focus,textarea:focus{outline:2px solid var(--accent);outline-offset:-1px}
-.primary{width:100%;margin-top:18px;padding:10px;border:0;border-radius:8px;background:var(--accent);color:#fff;cursor:pointer;font-weight:600}
-.err{color:var(--warn);font-size:13px;min-height:20px;margin-top:10px}
-.linkish{border:0;background:none;color:var(--mute);cursor:pointer;font-size:13px;margin-top:6px;padding:0}
-#modal{position:fixed;inset:0;background:rgba(0,0,0,.35);display:grid;place-items:center;padding:16px;z-index:20}
-#groupForm{max-height:calc(100dvh - 32px);overflow-y:auto}
-.picks{display:grid;grid-template-columns:1fr 1fr;gap:6px}
-.card .pick{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:10px;margin:0;padding:6px 8px;cursor:pointer;font-size:14px}
-.pick input{accent-color:var(--accent)}
-.pick .av{width:26px;height:26px;font-size:13px}
-
-/* app */
-#app{height:100%;display:grid;grid-template-columns:260px 1fr}
-aside{background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
-.brand{padding:16px 16px 10px;font-weight:700;font-size:16px;display:flex;justify-content:space-between;align-items:center}
-.brand button,.sect button,.foot button{border:0;background:none;color:var(--mute);cursor:pointer;font-size:12px}
-.sect{padding:10px 16px 4px;font-size:12px;color:var(--mute);display:flex;justify-content:space-between}
-.sect button:hover,.foot button:hover{color:var(--ink)}
-#channels{overflow-y:auto;flex:1;padding-bottom:10px}
-.foot{border-top:1px solid var(--line);padding:10px 16px;display:flex;justify-content:space-between}
-.chan{display:flex;align-items:center;gap:10px;padding:9px 16px;cursor:pointer;border:0;background:none;width:100%;text-align:left}
-.chan:hover{background:var(--hover)}
-.chan.on{background:var(--hover);box-shadow:inset 3px 0 0 var(--accent)}
-.chan .meta{min-width:0;flex:1}
-.chan .nm{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.chan .sub{font-size:12px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dot{width:8px;height:8px;border-radius:50%;background:var(--warn);flex:none}
-.av.fc{background-color:#fbf3e6 !important;background-repeat:no-repeat}
-.av{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;font-size:18px;flex:none;color:#fff;position:relative;background-size:cover;background-position:center}
-.av.grp{background:var(--accent)}
-.av.me{background-color:var(--mine);font-size:14px;font-weight:700}
-.badge{position:absolute;right:-5px;bottom:-4px;font-size:11px;background:var(--panel);border:1px solid var(--line);border-radius:50%;width:19px;height:19px;display:grid;place-items:center}
-
-main{display:flex;flex-direction:column;min-width:0;min-height:0}
-header{display:flex;align-items:center;gap:10px;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--panel)}
-header .grow{flex:1;min-width:0}
-header .ttl{font-weight:700}
-header .sub{font-size:12px;color:var(--mute);overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-#back{display:none;border:0;background:none;font-size:20px;cursor:pointer;padding:0 6px 0 0}
-#log,.plog{flex:1;overflow-y:auto;padding:18px;display:flex;flex-direction:column;gap:14px}
-#houseView,#adminView{flex:1;overflow-y:auto}
-.news-notice{align-self:center;max-width:min(90%,38rem);white-space:pre-wrap;overflow-wrap:anywhere;padding:10px 14px;border:1px solid #a391653d;border-radius:12px;background:#a3916518;font-size:13px}
-.news-board{margin-top:10px;padding:10px 12px;border-radius:10px;background:#a3916518;overflow-wrap:anywhere}
-.news-board p{margin:5px 0;font-size:13px}
-.day,.sys{align-self:center;font-size:12px;color:var(--mute);text-align:center}
-.row{display:flex;gap:10px;max-width:min(720px,92%)}
-.row.me{align-self:flex-end;flex-direction:row-reverse}
-.row[data-pat] > .av{cursor:pointer;touch-action:manipulation}
-.who{font-size:12px;color:var(--mute);margin-bottom:3px;display:flex;gap:6px;align-items:center}
-.row.me .who{justify-content:flex-end}
-.tag{font-size:11px;padding:0 6px;border-radius:9px;border:1px solid var(--line);color:var(--accent)}
-.bub{background:var(--bubble);border:1px solid var(--line);border-radius:4px 14px 14px 14px;padding:8px 12px;white-space:pre-wrap;overflow-wrap:anywhere}
-.row.me .bub{background:var(--mine);color:var(--mine-ink);border-color:transparent;border-radius:14px 4px 14px 14px}
-.bub.error{color:var(--mute);font-style:italic}
-.bub.only{background:none !important;border-color:transparent;padding:0}
-.stk{display:block;width:120px;height:120px;object-fit:contain;border-radius:10px;margin:4px 0}
-.poll{align-self:center;width:min(92%,26rem);padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:var(--panel)}
-.poll h3{margin:0 0 2px;font-size:15px}.poll .meta{font-size:12px;color:var(--mute);margin-bottom:8px}
-.poll .opt{position:relative;display:block;width:100%;text-align:left;margin:5px 0;padding:7px 10px;border:1px solid var(--line);border-radius:9px;background:var(--bg);overflow:hidden;font-size:14px;cursor:default}
-.poll.open.can .opt{cursor:pointer}.poll .opt.pick{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent) inset}
-.poll .opt.win{font-weight:600}.poll .opt .fill{position:absolute;inset:0 auto 0 0;background:#a3916522;z-index:0}
-.poll .opt span{position:relative;z-index:1}.poll .opt .n{float:right;color:var(--mute);font-size:12px}
-.poll .who{display:block;font-size:11px;color:var(--mute);margin-top:2px}
-.poll .acts{display:flex;gap:10px;align-items:center;margin-top:8px;font-size:12px;color:var(--mute)}
-.poll .acts button{font-size:12px;padding:4px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);cursor:pointer}
-.card select,.card input[type=datetime-local],.card input[type=number]{padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
-.pic{display:block;max-width:min(260px,62vw);max-height:320px;border-radius:10px;margin:2px 0;cursor:zoom-in}
-.at{color:var(--accent);font-weight:600}
-.row.me .at{color:#fff;text-decoration:underline}
-#typing{min-height:22px;padding:0 18px;font-size:12px;color:var(--mute)}
-.empty{margin:auto;color:var(--mute);text-align:center;font-size:14px}
-#guestBar{display:flex;align-items:center;justify-content:space-between;gap:10px;color:var(--mute);font-size:13px}
-.guest #toAdmin,.guest #newGroup{visibility:hidden}
-.guest .addfood,.guest #fridge button,.guest #things button,.guest #stick button,.guest .dishes button{display:none}
-.dishes{display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
-.dishes .dish{border:1px solid var(--line);border-radius:10px;padding:5px 8px;font-size:13px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-.dishes .dish b{font-weight:600}.dishes .dish i{font-style:normal;color:var(--mute);font-size:12px;flex:1;min-width:120px}
-.dishes .qt{font-size:11px;border-radius:8px;padding:0 6px;background:var(--line);white-space:nowrap}
-.dishes .q0 .qt{background:#5b4a3d;color:#fff}.dishes .q1 .qt{background:#d9d9d9;color:#555}.dishes .q3 .qt{background:#ffd7a8;color:#7a3f00}
-.dishes .q4 .qt{background:linear-gradient(90deg,#ffe27a,#ffb3d1);color:#6a3b00;font-weight:600}
-.dishes .bad{color:var(--warn)}
-.dishes .dish button{border:1px solid var(--line);background:none;border-radius:8px;cursor:pointer;font-size:12px;padding:1px 6px;color:var(--mute)}
-.dishes .dish button:hover{color:var(--warn)}
-.dishes .dish button.eat{color:var(--ink)}.dishes .dish button.eat:hover{color:var(--accent);border-color:var(--accent)}
-.dishes .dish .acts{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;color:var(--mute)}
-.plans{display:flex;flex-direction:column;gap:6px;font-size:13px}.plans div{border-left:3px solid var(--line);padding:2px 8px}
-.plans small{display:block;color:var(--mute);font-size:12px}
-a.chan{color:inherit;text-decoration:none}
-.pubhead .lnk{margin-left:auto;margin-right:8px;text-decoration:none;color:inherit}
-.card .pubchk{display:flex;align-items:center;gap:8px;font-size:14px;margin:10px 0 4px;cursor:pointer}
-
-footer{border-top:1px solid var(--line);background:var(--panel);padding:10px 14px calc(10px + env(safe-area-inset-bottom));position:relative}
-.bar{display:flex;gap:8px;align-items:flex-end}
-textarea#box{flex:1;resize:none;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:9px 12px;max-height:140px;min-height:40px}
-.send{border:0;border-radius:10px;background:var(--accent);color:#fff;padding:9px 16px;cursor:pointer;font-weight:600;height:40px}
-.icon{border:1px solid var(--line);border-radius:10px;background:none;height:40px;width:40px;cursor:pointer;font-size:18px}
-.chips{display:flex;gap:6px;margin-bottom:8px;overflow-x:auto;scrollbar-width:none}
-.chip{border:1px solid var(--line);background:none;border-radius:14px;padding:2px 10px;font-size:12px;cursor:pointer;white-space:nowrap;color:var(--mute)}
-.chip:hover{color:var(--ink);background:var(--hover)}
-.chip.on{background:var(--accent);color:#fff;border-color:transparent}
-#pop,#stkPop{position:absolute;bottom:100%;left:14px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:4px;min-width:180px;box-shadow:0 6px 24px rgba(0,0,0,.15)}
-#pop button{display:flex;gap:8px;align-items:center;width:100%;border:0;background:none;padding:6px 10px;border-radius:6px;cursor:pointer;text-align:left}
-#pop button.sel,#pop button:hover{background:var(--hover)}
-#stkPop{padding:8px;width:min(340px,calc(100vw - 28px))}
-.stkTabs{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;margin-bottom:6px}
-.stkGrid{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;max-height:280px;overflow-y:auto}
-.stkGrid button{border:0;background:none;padding:2px;border-radius:8px;cursor:pointer}
-.stkGrid button:hover{background:var(--hover)}
-.stkGrid img{width:100%;aspect-ratio:1;object-fit:contain;display:block}
-
-/* house */
-.house{display:grid;grid-template-columns:repeat(12,1fr);gap:12px;padding:18px;max-width:1120px;margin:0 auto;width:100%}
-.hinfo{grid-column:1/-1;display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--mute)}
-.room{grid-column:span 2;min-height:150px;border:1px solid var(--line);border-radius:14px;background:var(--floor);padding:10px 12px;display:flex;flex-direction:column}
-.room.bedroom{border-top:4px solid var(--rc)}
-.room.night{background:var(--night)}
-.room.living{grid-column:span 6;min-height:180px}
-.room.game,.room.dining{grid-column:span 3;min-height:180px}
-.room.out{grid-column:1/-1;min-height:110px}
-.wcard{grid-column:span 4;border:1px solid var(--line);border-radius:14px;background:var(--panel);padding:12px 14px;min-width:0}
-.wcard.wide{grid-column:1/-1;order:9}
-.fridge i{font-style:normal;color:var(--mute);font-size:12px;margin-right:2px}
-.pwall{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px;padding:4px 2px}
-.polaroid{background:#fff;padding:7px 7px 10px;border-radius:3px;box-shadow:0 2px 8px #0002;cursor:zoom-in;transition:transform .15s}
-.polaroid:nth-child(odd){transform:rotate(-1.5deg)}.polaroid:nth-child(even){transform:rotate(1.2deg)}.polaroid:hover{transform:rotate(0) scale(1.03)}
-.polaroid img{width:100%;height:auto;display:block;background:#eee}
-.polaroid .cap{color:#333;font-size:12px;margin-top:6px;line-height:1.35;overflow-wrap:anywhere}
-.polaroid .by{color:#888;font-size:11px;margin-top:3px}.polaroid.art{background:#fdf8ef}.polaroid.group{background:#f3f7ff}.pempty{color:var(--mute);font-size:13px}
-.wcard h3{margin:0 0 8px;font-size:13px;color:var(--mute);font-weight:600}
-.fridge{display:flex;flex-wrap:wrap;gap:6px}
-.fridge span{border:1px solid var(--line);border-radius:12px;padding:1px 4px 1px 9px;font-size:13px;display:inline-flex;align-items:center;gap:2px}
-.fridge span button{border:0;background:none;color:var(--mute);cursor:pointer;font-size:14px;line-height:1;padding:0 3px}
-.fridge span button:hover{color:var(--warn)}
-.addfood{display:flex;gap:6px;margin-top:10px}
-.addfood input{flex:1;min-width:0;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:6px 10px}
-.pawn em{font-style:normal;color:var(--accent);font-size:11px;max-width:92px;text-align:center;line-height:1.3}
-.decor{font-size:11px;color:var(--mute);margin-top:6px;line-height:1.35;text-align:center}
-.stick{display:flex;flex-direction:column;gap:6px;max-height:300px;overflow-y:auto}
-.stick div{background:#fff6c9;color:#3b3620;border-radius:4px 4px 10px 4px;padding:6px 8px;font-size:13px;display:flex;gap:6px;align-items:flex-start}
-.stick div b{font-weight:600;white-space:nowrap}
-.stick div span{flex:1;overflow-wrap:anywhere}
-.stick .ttl{display:block;font-style:normal;font-size:11px;color:#9a8f5c;margin-top:2px}
-#addNote select{border:1px solid var(--line);border-radius:8px;background:var(--bubble);color:inherit;font-size:12px;padding:0 4px}
-.downs{margin-top:8px;font-size:12px}.downs summary{cursor:pointer;color:var(--mute)}
-#downList{display:flex;flex-direction:column;gap:4px;margin-top:6px;max-height:200px;overflow-y:auto}
-#downList div{line-height:1.5}#downList i{font-style:normal;color:var(--mute);margin-left:4px}
-#downList .new{background:#fff6c9;color:#3b3620;border-radius:6px;padding:2px 6px}#downList .new i{color:#7a6f3d}
-.stick button{border:0;background:none;cursor:pointer;color:#8a7f4d;font-size:14px;line-height:1;padding:0 2px}
-#lkinds{display:flex;gap:6px;overflow-x:auto;scrollbar-width:thin;padding-bottom:6px;margin-bottom:4px}
-#lkinds .chip{padding:3px 11px;font-size:13px;flex:none}#lkinds .chip small{margin-left:5px;opacity:.65;font-size:11px}
-.daybar{display:flex;gap:6px;align-items:center;margin-bottom:8px}
-.daybar button{border:1px solid var(--line);background:var(--bubble);border-radius:10px;height:36px;min-width:36px;cursor:pointer;font-size:16px}
-.daybar button:disabled,.calgrid button:disabled,.calhead button:disabled{opacity:.3;cursor:default}
-#calBtn{padding:0 14px;font-size:14px;font-weight:600}#calBtn.on{border-color:var(--accent)}
-#calBtn small{margin-left:8px;color:var(--mute);font-weight:400;font-size:12px}
-.cal{border:1px solid var(--line);border-radius:12px;background:var(--bubble);padding:10px;margin-bottom:10px;max-width:380px}
-.calhead{display:flex;align-items:center;gap:8px;margin-bottom:8px}.calhead b{flex:1;text-align:center;font-size:14px}
-.calhead button{border:0;background:none;font-size:18px;cursor:pointer;padding:2px 10px}.calhead .ghost{font-size:12px;border:1px solid var(--line);padding:3px 10px}
-.calgrid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center}
-.calgrid i{font-style:normal;font-size:11px;color:var(--mute)}
-.calgrid button{border:1px solid transparent;background:none;border-radius:9px;height:42px;cursor:pointer;font-size:14px;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.1;color:var(--mute)}
-.calgrid button:has(small){color:var(--ink);background:var(--hover)}
-.calgrid button small{font-size:10px;color:var(--accent)}
-.calgrid button.today{border-color:var(--accent)}
-.calgrid button.on{background:var(--accent);color:#fff}.calgrid button.on small{color:#fff}
-.wlog{max-height:460px;overflow-y:auto;font-size:13px;display:flex;flex-direction:column;gap:5px}
-.wlog time{color:var(--mute);margin-right:8px;font-variant-numeric:tabular-nums}
-.wlog .d{color:var(--mute);font-size:12px;margin-top:6px}
-.rn{font-size:12px;color:var(--mute);display:flex;justify-content:space-between;gap:6px;white-space:nowrap}
-.rn span:first-child{overflow:hidden;text-overflow:ellipsis}
-.occ{display:flex;flex-wrap:wrap;gap:14px;margin:auto 0;padding-top:10px;justify-content:center}
-.pawn{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:12px;border:0;background:none;padding:0}
-button.pawn{cursor:pointer}
-.pawn .av{width:46px;height:46px;font-size:23px}
-.pawn .badge{width:22px;height:22px;font-size:13px}
-.pawn small{color:var(--mute)}
-.vacant{margin:auto;color:var(--mute);font-size:12px;opacity:.7}
-
-/* admin: the phones */
-.adm{padding:18px;max-width:1120px;margin:0 auto;display:flex;flex-direction:column;gap:14px;min-height:100%}
-.phones{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
-.ptile{border:1px solid var(--line);background:var(--panel);border-radius:14px;padding:12px 6px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:4px;font-size:13px}
-.ptile.on{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent) inset}
-.ptile small{color:var(--mute);font-size:11px}
-.phone{display:grid;grid-template-columns:280px minmax(0,1fr);grid-template-rows:minmax(0,1fr);border:6px solid var(--phone);border-radius:26px;overflow:hidden;background:var(--bg);height:max(440px,calc(100vh - 250px))}
-.plist{border-right:1px solid var(--line);background:var(--panel);overflow-y:auto;min-height:0}
-.plist .chan{padding:9px 12px}
-.pchat{display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden}
-.plog{min-height:0}
-.pheadw{display:flex;align-items:center;border-bottom:1px solid var(--line);background:var(--panel)}
-#pback{display:none;border:0;background:none;font-size:24px;cursor:pointer;padding:6px 4px 6px 14px;line-height:1}
-.phead{padding:10px 14px;font-weight:600;font-size:14px;min-width:0;flex:1}
-.phead small{display:block;font-weight:400;color:var(--mute);font-size:12px}
-.lock{font-size:11px;color:var(--warn);border:1px solid var(--line);border-radius:8px;padding:0 5px;margin-left:4px}
-.pmem::after{content:'点一下展开 ▾';position:absolute;right:0;bottom:0;padding:14px 10px 4px 40px;font-size:11px;color:var(--accent);background:linear-gradient(transparent,var(--bg) 55%)}
-.pmem.open{max-height:45%;overflow-y:auto}.pmem.open::after{content:'点一下收起 ▴';position:static;display:block;text-align:right;padding:4px 0 0;background:none}
-.utab{border-collapse:collapse;font-size:13px;width:100%;background:var(--bubble);border:1px solid var(--line);border-radius:10px;overflow:hidden}
-.utab th,.utab td{padding:5px 8px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
-.utab th{color:var(--mute);font-weight:500;font-size:12px}.utab td:first-child,.utab th:first-child{text-align:left}
-.utab tr:last-child td{border-bottom:0;font-weight:600}
-.pmem{flex:none;max-height:66px;overflow:hidden;cursor:pointer;position:relative;margin:8px 14px 0;padding:8px 10px;border:1px dashed var(--line);border-radius:10px;font-size:12px;color:var(--mute);white-space:pre-wrap}
-
-/* admin: tabs, members, stickers, settings */
-.atabs{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;flex:none}
-.atabs .chip{padding:5px 14px;font-size:13px;flex:none}
-#pane_phones{display:contents}
-.pane{display:flex;flex-direction:column;gap:14px}
-.mgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
-.mcard{border:1px solid var(--line);background:var(--panel);border-radius:14px;padding:14px 8px 12px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:4px;font-size:14px;min-width:0}
-.mcard:hover{border-color:var(--accent)}
-.mcard .av{width:52px;height:52px;font-size:26px;margin-bottom:4px}
-.mcard small{color:var(--mute);font-size:11px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mcard.add{border-style:dashed;background:none}
-.rt{font-size:11px;border-radius:9px;padding:1px 8px;margin-top:2px}
-.rt.ok{background:#dff1e7;color:#1f6b4c}.rt.no{background:#fbe6da;color:#a5461c}.rt.demo{background:var(--line);color:var(--mute)}
-.card.wide{width:min(620px,100%);max-height:calc(100dvh - 32px);overflow-y:auto}
-.card select{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:inherit;font:inherit}
-.card input[type=number],.card input[type=time]{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
-.card input[type=color]{width:100%;height:42px;padding:2px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
-.frow{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px}
-.fhead{display:flex;gap:14px;align-items:center}
-.fhead .av{width:72px;height:72px;font-size:34px;cursor:pointer}
-.fsec{margin:18px 0 0;padding-top:12px;border-top:1px solid var(--line);font-weight:600;font-size:14px}
-.hint{color:var(--mute);font-size:12px;margin-top:4px}
-.card details{margin-top:14px}.card details summary{cursor:pointer;color:var(--mute);font-size:13px}
-.btnrow{display:flex;gap:8px;flex-wrap:wrap;margin-top:18px}
-.btnrow .primary{flex:1;margin-top:0;width:auto}
-.btnrow .ghost{padding:9px 14px}
-.danger{color:var(--warn)}
-.ok{color:var(--accent)}
-.spane{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
-.sgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px;margin-top:10px}
-.scell{position:relative;border:1px solid var(--line);border-radius:10px;padding:6px;text-align:center;font-size:12px;background:var(--bubble)}
-.scell img{width:100%;aspect-ratio:1;object-fit:contain;display:block}
-.scell span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.scell button{position:absolute;top:2px;right:2px;border:0;background:var(--panel);border-radius:50%;width:20px;height:20px;line-height:1;cursor:pointer;color:var(--mute)}
-.scell button:hover{color:var(--warn)}
-.drop{display:block;border:2px dashed var(--line);border-radius:12px;padding:16px;text-align:center;color:var(--mute);font-size:13px;cursor:pointer}
-.drop.over{border-color:var(--accent);color:var(--accent)}
-.setform{max-width:620px}
-.setform label.chk{display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink);cursor:pointer}
-#notice{margin:10px 18px 0;padding:10px 14px;border:1px solid var(--line);border-radius:12px;background:var(--panel);font-size:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-#notice span{flex:1;min-width:200px}
-#notice .primary{width:auto;margin:0;padding:7px 14px}
-
-@media (max-width:720px){
-  html,body{overscroll-behavior:none}
-  #app{grid-template-columns:1fr;height:100dvh}
-  #app.chat aside{display:none}
-  #app:not(.chat) main{display:none}
-  #back{display:block;font-size:26px;padding:4px 10px 4px 0}
-  input,textarea{font-size:16px !important}  /* below 16px iOS zooms the page on focus */
-  aside{border-right:0;padding-top:env(safe-area-inset-top)}
-  .brand{font-size:19px;padding:14px 16px 8px}
-  .brand button,.sect button,.foot button{font-size:14px;padding:6px 4px}
-  .foot{padding:8px 16px calc(8px + env(safe-area-inset-bottom))}
-  .chan{padding:11px 16px;gap:12px}
-  .chan .av{width:44px;height:44px;font-size:22px}
-  .chan .nm{font-size:16px}.chan .sub{font-size:13px}
-  header{padding:8px 12px;padding-top:calc(8px + env(safe-area-inset-top));gap:8px}
-  header .sub{-webkit-line-clamp:1}
-  header .ghost{padding:6px 10px;white-space:nowrap;font-size:13px}
-  #log,.plog{padding:12px 10px;gap:12px}
-  .row{max-width:94%;gap:8px}
-  .bub{font-size:16px;line-height:1.5}
-  .stk{width:132px;height:132px}
-  #typing{padding:0 12px}
-  footer{padding:8px 10px calc(8px + env(safe-area-inset-bottom))}
-  .chips{margin-bottom:6px}.chip{padding:4px 12px;font-size:13px}
-  .icon,.send{height:42px}.icon{width:42px}
-  textarea#box{min-height:42px;padding:9px 12px}
-  #pop,#stkPop{left:10px}
-  #stkPop{width:calc(100vw - 20px)}
-  .stkGrid{grid-template-columns:repeat(5,1fr);max-height:42dvh}
-  .house{padding:10px;gap:8px}
-  .hinfo{font-size:12px;gap:4px 10px}
-  .room{grid-column:span 4;min-height:0;padding:7px 8px}
-  .room.bedroom{min-height:104px}
-  .room.bedroom .vacant{font-size:11px;padding:6px 0}
-  .room.living{grid-column:span 12;min-height:120px}
-  .room.game,.room.dining{grid-column:span 6;min-height:112px}
-  .occ{gap:10px;padding-top:6px}
-  .pawn .av{width:42px;height:42px}
-  .wcard{grid-column:1/-1}
-  .wlog{max-height:46dvh}
-  .pubhead span{display:none}
-  .card{padding:22px 18px}
-  .picks{grid-template-columns:1fr 1fr}
-  .adm{padding:8px;gap:8px;height:100%;min-height:0}
-  #adminView{overflow:hidden}
-  .pane{overflow-y:auto;flex:1;min-height:0}
-  .mgrid{grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px}
-  .phones{display:flex;gap:5px;flex:none}
-  .ptile{flex:1 1 0;min-width:0;padding:6px 1px;border-radius:12px;font-size:11px;gap:2px}
-  .ptile span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .ptile small{display:none}
-  .ptile .av{width:38px;height:38px}
-  .phone{display:flex;flex-direction:column;flex:1;height:auto;min-height:0;border-width:3px;border-radius:18px}
-  .plist{border-right:0;flex:1}
-  .pchat{flex:1}
-  .phone.inchat .plist,.phone:not(.inchat) .pchat{display:none}
-  #pback{display:block}
-}
-</style>
+<title>AI 小屋 · Habitat</title>
+<link rel="stylesheet" href="/static/css/app.css">
 </head>
 <body>
 
 <div id="public" class="hidden">
-  <div class="pubhead"><div><b>AI 小屋</b><span>看看大家现在在哪、在做什么</span></div><span id="pubLinks"></span><button class="ghost" id="toLogin">登录</button></div>
+  <div class="pubhead">
+    <div class="pubbrand"><b>AI 小屋</b><span>看看大家现在在哪、在做什么</span></div>
+    <div class="pubacts">
+      <span id="pubLinks"></span>
+      <button type="button" class="ghost" id="pubTheme" title="切换主题" aria-label="切换主题">🌓</button>
+      <button type="button" class="ghost" id="toLogin">登录</button>
+    </div>
+  </div>
   <div class="house" id="pubHouse"></div>
 </div>
 
@@ -365,11 +37,7 @@ button.pawn{cursor:pointer}
   </form>
 </div>
 
-<div id="modal2" class="hidden" style="position:fixed;inset:0;background:rgba(0,0,0,.35);display:grid;place-items:center;padding:16px;z-index:21">
-  <form class="card wide" id="memberForm"></form>
-</div>
-
-<div id="modal" class="hidden">
+<div id="modal" class="modal-backdrop hidden">
   <form class="card" id="groupForm">
     <h1 id="gfTitle">拉个群</h1>
     <label for="gfName">群名</label><input id="gfName" maxlength="40" required>
@@ -382,7 +50,15 @@ button.pawn{cursor:pointer}
   </form>
 </div>
 
-<div id="pollModal" class="hidden" style="position:fixed;inset:0;background:rgba(0,0,0,.35);display:grid;place-items:center;padding:16px;z-index:20">
+<div id="modal2" class="modal-backdrop hidden" style="z-index:22">
+  <form class="card wide" id="memberForm"></form>
+</div>
+
+<div id="routeModal" class="modal-backdrop hidden" style="z-index:23">
+  <form class="card wide" id="routeForm"></form>
+</div>
+
+<div id="pollModal" class="modal-backdrop hidden">
   <form class="card" id="pollForm">
     <h1>发起投票</h1>
     <label for="pfQ">问题</label><input id="pfQ" maxlength="60" required placeholder="比如：火锅汤底投哪个？">
@@ -395,1002 +71,153 @@ button.pawn{cursor:pointer}
   </form>
 </div>
 
+<div id="fileModal" class="modal-backdrop hidden" style="z-index:24">
+  <div class="card wide file-card">
+    <div class="file-head">
+      <div class="grow">
+        <b id="fmTitle">文件预览</b>
+        <small id="fmMeta"></small>
+      </div>
+      <button type="button" class="ghost" id="fmCopy">复制内容</button>
+      <button type="button" class="ghost" id="fmClose">关闭</button>
+    </div>
+    <div id="fmBody" class="file-body"></div>
+  </div>
+</div>
+
 <div id="app" class="hidden">
-  <aside>
-    <div class="brand"><span>AI 小屋</span><button id="logout">退出</button></div>
+  <nav id="rail" class="rail" aria-label="主导航">
+    <div class="rail-brand" title="AI 小屋">🏡</div>
+    <div class="rail-items">
+      <button type="button" class="rail-btn" data-view="chat" title="聊天"><span class="ri">💬</span><span class="rl">聊天</span><span class="rail-dot hidden" id="dotChat"></span></button>
+      <button type="button" class="rail-btn" data-view="house" title="小屋"><span class="ri">🏠</span><span class="rl">小屋</span><span class="rail-dot hidden" id="dotHouse"></span></button>
+      <button type="button" class="rail-btn owner-only" data-view="space" title="空间"><span class="ri">🗂️</span><span class="rl">空间</span></button>
+      <button type="button" class="rail-btn owner-only" data-view="arena" title="活动"><span class="ri">⚔️</span><span class="rl">活动</span></button>
+      <button type="button" class="rail-btn owner-only" data-view="console" title="控制台"><span class="ri">⚙️</span><span class="rl">控制台</span></button>
+    </div>
+    <div class="rail-foot">
+      <button type="button" class="rail-btn" id="themeBtn" title="切换主题"><span class="ri" id="themeIcon">🌓</span><span class="rl">主题</span></button>
+      <button type="button" class="rail-btn" id="logout" title="退出或登录"><span class="ri" id="logoutIcon">↪</span><span class="rl" id="logoutText">退出</span></button>
+    </div>
+  </nav>
+
+  <aside id="chatSidebar">
+    <div class="brand">
+      <span>会话</span>
+      <button type="button" class="ghost-xs" id="newGroup">＋ 拉群</button>
+    </div>
     <div id="channels"></div>
-    <div class="foot"><button id="toAdmin">🔧 后台</button><button id="newGroup">＋ 拉群</button></div>
   </aside>
+
   <main>
     <header>
-      <button id="back" aria-label="返回">‹</button>
+      <button type="button" id="back" aria-label="返回会话列表">‹</button>
       <div id="headAv"></div>
-      <div class="grow"><div class="ttl" id="headTitle"></div><div class="sub" id="headSub"></div></div>
-      <button class="ghost hidden" id="patBtn">拍一拍</button>
-      <button class="ghost hidden" id="editGroup">群设置</button>
+      <div class="grow">
+        <div class="ttl" id="headTitle">AI 小屋</div>
+        <div class="sub" id="headSub"></div>
+      </div>
+      <div class="head-actions">
+        <button type="button" class="ghost hidden" id="openSpaceBtn">🗂️ 空间</button>
+        <button type="button" class="ghost hidden" id="patBtn">拍一拍</button>
+        <button type="button" class="ghost hidden" id="editGroup">群设置</button>
+      </div>
     </header>
-    <div id="houseView" class="hidden"><div class="house" id="appHouse"></div></div>
-    <div id="adminView" class="hidden"><div class="adm">
-      <div class="atabs" id="atabs"></div>
-      <div class="pane hidden" id="pane_members"></div>
-      <div class="pane hidden" id="pane_stickers"></div>
-      <div class="pane hidden" id="pane_settings"></div>
-      <div id="pane_phones">
-      <div class="phones" id="phones"></div>
-      <div class="phone"><div class="plist" id="plist"></div>
-        <div class="pchat"><div class="pheadw"><button id="pback" aria-label="返回聊天列表">‹</button><div class="phead" id="phead">点上面的头像，看 ta 的手机</div></div><div class="pmem hidden" id="pmem"></div><div class="plog" id="plog"></div></div></div>
+
+    <div id="notice" class="hidden">
+      <span>👋 还没给大家接上模型，她们现在说不了话。</span>
+      <button type="button" class="primary" id="noticeGo">去接入模型</button>
+      <button type="button" class="ghost" id="noticeDemo">先用演示模式逛逛</button>
+    </div>
+
+    <section id="chatView" class="view">
+      <div class="log-wrap">
+        <div id="log"></div>
+        <button type="button" id="jumpBottom" class="jump-pill hidden">↓ 回到最新</button>
       </div>
-    </div></div>
-    <div id="notice" class="hidden"><span>👋 还没给大家接上模型，她们现在说不了话。</span><button class="primary" id="noticeGo">去接入模型</button><button class="ghost" id="noticeDemo">先用演示模式逛逛</button></div>
-    <div id="log"></div>
-    <div id="typing"></div>
-    <footer id="guestBar" class="hidden"><span>👀 游客模式：只能看，不能发消息</span><button class="ghost" id="guestLogin">登录</button></footer>
-    <footer id="composer">
-      <div id="pop" class="hidden"></div>
-      <div id="stkPop" class="hidden"></div>
-      <div class="chips" id="chips"></div>
-      <div class="bar">
-        <button class="icon" id="stkBtn" title="表情包" aria-label="表情包">🙂</button>
-        <button class="icon" id="picBtn" title="发图片（也可以直接粘贴或拖进来）" aria-label="发图片">📎</button>
-        <button class="icon" id="pollBtn" title="发起投票" aria-label="发起投票">🗳️</button>
-        <input type="file" id="picIn" accept="image/*" class="hidden">
-        <textarea id="box" rows="1" placeholder="说点什么…"></textarea>
-        <button class="send" id="sendBtn">发送</button>
+      <div id="activityBar" class="activity-bar hidden"></div>
+      <div id="typing"></div>
+      <footer id="guestBar" class="hidden">
+        <span>👀 游客模式：只能看，不能发消息</span>
+        <button type="button" class="ghost" id="guestLogin">登录</button>
+      </footer>
+      <footer id="composer">
+        <div id="pop" class="hidden"></div>
+        <div id="stkPop" class="hidden"></div>
+        <div class="chips" id="chips"></div>
+        <div class="bar">
+          <button type="button" class="icon" id="stkBtn" title="表情包" aria-label="表情包">🙂</button>
+          <button type="button" class="icon" id="picBtn" title="发图片（也可以直接粘贴或拖进来）" aria-label="发图片">📎</button>
+          <button type="button" class="icon" id="pollBtn" title="发起投票" aria-label="发起投票">🗳️</button>
+          <input type="file" id="picIn" accept="image/*" class="hidden">
+          <textarea id="box" rows="1" placeholder="说点什么…"></textarea>
+          <button type="button" class="send" id="sendBtn">发送</button>
+        </div>
+      </footer>
+    </section>
+
+    <section id="houseView" class="view hidden">
+      <div class="house" id="appHouse"></div>
+    </section>
+
+    <section id="spaceView" class="view hidden">
+      <div class="view-pad" id="spaceContent"></div>
+    </section>
+
+    <section id="arenaView" class="view hidden">
+      <div class="view-pad">
+        <div class="arena-hero">
+          <div class="arena-badge">Phase 3 规划中</div>
+          <h1>⚔️ 外部活动 · 斗蛐蛐</h1>
+          <p>在这里为居民组织跨模型的外部活动、辩论或协作挑战。居民外出期间会锁定 <code>AWAY</code> 状态，通过灵魂投影导出，并在活动结束后把复盘摘要写回她们的私人记忆。</p>
+          <div class="arena-grid">
+            <div class="arena-card">
+              <b>1. 状态锁与防分身</b>
+              <p>触发活动后在 <code>state.json</code> 标记 <code>AWAY</code>，防止同一时刻在小屋内和外部场同时产生矛盾记忆。</p>
+            </div>
+            <div class="arena-card">
+              <b>2. 灵魂投影导出</b>
+              <p>将 <code>origin.md + persona.md + self.md</code> 与精选长期记忆打包为轻量上下文，不暴露密钥与私聊记录。</p>
+            </div>
+            <div class="arena-card">
+              <b>3. 赛后复盘写回</b>
+              <p>活动结束生成简短 <code>debrief</code>，回流到对应居民的 <code>memory/</code> 并解除 <code>AWAY</code> 锁。</p>
+            </div>
+          </div>
+          <div class="hint" style="margin-top:16px">当前阶段可先在 <b>⚙️ 控制台</b> 配好公共线路池与双脑槽位，并在 <b>🗂️ 空间</b> 验证每名居民的工作区与维基足迹。</div>
+        </div>
       </div>
-    </footer>
+    </section>
+
+    <section id="consoleView" class="view hidden">
+      <div class="adm">
+        <div class="atabs" id="atabs"></div>
+        <div class="pane hidden" id="pane_routes"></div>
+        <div class="pane hidden" id="pane_members"></div>
+        <div class="pane hidden" id="pane_phones">
+          <div class="phones" id="phones"></div>
+          <div class="phone">
+            <div class="plist" id="plist"></div>
+            <div class="pchat">
+              <div class="pheadw">
+                <button type="button" id="pback" aria-label="返回聊天列表">‹</button>
+                <div class="phead" id="phead">点上面的头像，看 ta 的手机</div>
+              </div>
+              <div class="pmem hidden" id="pmem"></div>
+              <div class="plog" id="plog"></div>
+            </div>
+          </div>
+        </div>
+        <div class="pane hidden" id="pane_usage"></div>
+        <div class="pane hidden" id="pane_stickers"></div>
+        <div class="pane hidden" id="pane_settings"></div>
+      </div>
+    </section>
   </main>
 </div>
 
-<script>
-const $ = id => document.getElementById(id);
-const api = async (path, body) => {
-  const r = await fetch(path, body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {});
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.detail || '出错了');
-  return j;
-};
-let guest = false, mainPublic = true, guestWorld = false, guestChatEnabled = false, guestMainVisible = false, links = [];
-let agents = [], byId = {}, groups = [], channel = 'group', info = null, me = '', myAvatar = false, ws, houseData = null, pubTimer = null, stickers = {};
-let former = {}, avVer = 0, needModels = false;
-const store = {}, unread = {}, typing = {}, activities = {}, polls = {}, pollPick = {};
-const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const ICON = {sleeping:'💤', working:'💻', eating:'🍚', gaming:'🎮', chatting:'💬', relaxing:'☕', whispering:'🤫', shopping:'🛒', cooking:'🍳', outing:'🚶', exercising:'🏋️', unwell:'🤢'};
-const WORD = {sleeping:'睡觉中', working:'工作中', eating:'吃饭中', gaming:'打游戏', chatting:'聊天中', relaxing:'休息中', whispering:'说悄悄话', shopping:'出门买菜', cooking:'做饭中', outing:'出门玩', exercising:'健身中', unwell:'不舒服'};
-const OUTING = {park:['🌳','公园散步'], hike:['⛰️','爬山'], movie:['🎬','看电影'], mall:['🛍️','逛街'], eatout:['🍲','下馆子'], cafe:['☕','咖啡馆'], library:['📚','图书馆'], museum:['🖼️','看展'], sport:['🏃','运动'], ktv:['🎤','唱K'], fun:['🎢','游乐园'], night:['🌙','逛夜市'], stars:['🌠','看星星'], other:['🚶','出门转转']};
-const stIcon = a => a.status === 'outing' && OUTING[a.activity] ? OUTING[a.activity][0] : ICON[a.status];
-const stWord = a => a.status === 'outing' && OUTING[a.activity] ? OUTING[a.activity][1] : WORD[a.status];
-const ROOM_ICON = {bedroom:'🛏️', living:'🛋️', game:'🎮', dining:'🍽️', out:'🚪'};
-const show = id => ['public','gate','app'].forEach(x => $(x).classList.toggle('hidden', x !== id));
-const isChat = c => c !== 'house' && c !== 'admin';
+<div id="residentPopover" class="res-pop hidden" role="dialog" aria-label="居民快捷操作"></div>
 
-async function boot(){
-  const s = await api('/api/state');
-  clearInterval(pubTimer);
-  links = s.links || []; guestWorld = !!s.guest_world;
-  guestChatEnabled = !!s.guest_chat_enabled; guestMainVisible = !!s.guest_main_visible;
-  $('pubLinks').innerHTML = links.map(l => `<a class="ghost lnk" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.icon || '🔗')} ${esc(l.name)}</a>`).join('');
-  if (!s.authed && (s.setup_needed || !s.guest)){ s.setup_needed ? showGate(true) : showPublic(); return; }
-  guest = !s.authed;
-  agents = s.agents; me = guest ? '群主' : s.me; myAvatar = s.my_avatar; byId = Object.fromEntries(agents.map(a => [a.id, a]));
-  former = s.former || {}; needModels = !!s.needs_models;
-  $('app').classList.toggle('guest', guest); $('logout').textContent = guest ? '登录' : '退出';
-  show('app');
-  let chans;
-  [houseData, stickers, chans] = await Promise.all([api('/api/house'),
-    api('/api/stickers').then(r => Object.fromEntries(r.stickers.map(x => [x.label, x.file]))),
-    api('/api/channels')]);
-  groups = chans.groups; mainPublic = chans.main !== false;
-  renderChannels(); await open(mainPublic ? 'group' : 'house', false); connect();
-  if (!guest) api('/api/world').then(w => { if (w.notes_unseen){ unread.house = true; renderChannels(); } }).catch(()=>{});
-}
-function toLogin(){ if (ws){ ws.onclose = null; ws.close(); } showGate(false); }
-$('guestLogin').onclick = toLogin;
-
-/* visitor */
-async function showPublic(){
-  show('public');
-  const load = async () => { try { houseData = await api('/api/house'); renderHouse($('pubHouse'), false); } catch(e){} };
-  await load(); pubTimer = setInterval(load, 15000);
-}
-$('toLogin').onclick = () => { clearInterval(pubTimer); showGate(false); };
-$('toPublic').onclick = boot;
-
-function showGate(setup){
-  show('gate');
-  $('toPublic').classList.toggle('hidden', setup);
-  $('gateTitle').textContent = setup ? '设置你的账号' : '登录';
-  $('gateHint').textContent = setup ? '第一次打开：设一个群主账号和密码（至少 8 位）。' : '群主登录后可以发消息、管理小屋。';
-  $('gateBtn').textContent = setup ? '创建并进入' : '登录';
-  $('p').autocomplete = setup ? 'new-password' : 'current-password';
-  $('gateForm').onsubmit = async e => {
-    e.preventDefault(); $('gateErr').textContent = '';
-    try { await api(setup ? '/api/setup' : '/api/login', {username:$('u').value, password:$('p').value}); $('p').value=''; boot(); }
-    catch(err){ $('gateErr').textContent = err.message; }
-  };
-}
-
-/* avatars */
-function face(a, badge){
-  const img = a.avatar ? `background-image:url(/avatar/${a.id}?v=${encodeURIComponent(a.av||'')}${avVer});` + (a.af ? `background-size:${a.af[0]}% auto;background-position:${a.af[1]}% ${a.af[2]}%;` : '') : '';
-  return `<div class="av${a.av ? ' fc' : ''}"${a.av ? ` title="头像：${esc(a.av)}"` : ''} style="background-color:${a.color};${img}">${a.avatar ? '' : a.emoji}${badge ? `<span class="badge">${badge}</span>` : ''}</div>`;
-}
-const statusOf = id => houseData && houseData.agents.find(x => x.id === id);
-const roomName = id => houseData.rooms.find(r => r.id === id).name;
-function avatar(id, withStatus){
-  if (id === 'house') return '<div class="av grp">🏠</div>';
-  if (id === 'admin') return '<div class="av grp">🔧</div>';
-  if (id === 'user') return `<div class="av me" ${myAvatar ? `style="background-image:url(/avatar/user?v=${avVer})"` : ''}>${myAvatar ? '' : esc(me.slice(0,1).toUpperCase())}</div>`;
-  if (!byId[id]) return '<div class="av grp">💬</div>';
-  const st = withStatus && statusOf(id);
-  return face(byId[id], st ? stIcon(st) : '');
-}
-const chanAvatar = c => c.startsWith('dm:') ? avatar(c.slice(3), true) : avatar(c);
-
-/* house */
-function renderHouse(el, clickable, world = clickable){
-  if (!houseData) return;
-  const rooms = houseData.rooms.map(r => {
-    const here = houseData.agents.filter(a => a.room === r.id);
-    if (r.kind === 'out' && !here.length) return '';
-    const owners = (r.owners || (r.owner ? [r.owner] : [])).map(id => houseData.agents.find(a => a.id === id)).filter(Boolean);
-    const owner = owners[0], shared = owners.length > 1;   // shared bedroom: roommates
-    const night = owner && here.some(a => owners.includes(a) && a.status === 'sleeping');
-    const pawns = here.map(a => `<${clickable?'button':'div'} class="pawn" ${clickable?`data-dm="${a.id}"`:''} title="${a.name} · ${stWord(a)}">
-      ${face(a, stIcon(a))}<span>${a.name}</span><small>${stWord(a)}</small>${world?`<em data-mood="${a.id}"></em>`:''}</${clickable?'button':'div'}>`).join('');
-    return `<section class="room ${r.kind} ${night?'night':''}" ${owner?`style="--rc:${owner.color}"`:''}>
-      <div class="rn"><span>${ROOM_ICON[r.kind]} ${esc(shared ? owners.map(a => a.name).join(' · ') : owner ? owner.name : r.name)}</span><span>${!owner && here.length ? here.length + ' 人' : ''}</span></div>
-      ${pawns ? `<div class="occ">${pawns}</div>` : `<div class="vacant">${owner ? '不在房间' : '没人'}</div>`}${world && r.kind === 'living' ? '<div id="newsBoard" class="news-board" hidden></div>' : ''}${world ? owners.map(a => `<div class="decor" data-decor="${a.id}"${shared ? ` data-who="${esc(a.name)}"` : ''}></div>`).join('') : ''}</section>`;
-  }).join('');
-  el.innerHTML = `<div class="hinfo"><span>小屋时间 ${houseData.time}</span><span>💤 睡觉　💻 工作　🍚 吃饭　🎮 游戏　💬 聊天　☕ 休息　🤫 悄悄话　🏋️ 健身　🚶 出门</span></div>` + rooms;
-  if (world){
-    el.innerHTML += '<div class="wcard"><h3>🍽️ 餐桌</h3><div class="dishes" id="table"></div></div><div class="wcard"><h3>📅 约好的事</h3><div class="plans" id="plans"></div></div><div class="wcard"><h3>🧊 冰箱和柜子</h3><div class="dishes" id="cooked"></div><div class="fridge" id="fridge"></div><form class="addfood" id="addFood"><input id="foodIn" placeholder="放点东西进去，比如：鸡蛋 12个" maxlength="24"><button class="ghost">放进去</button></form><div class="err" id="foodErr"></div></div><div class="wcard wide"><h3>🪑 家里的东西</h3><div class="decor" id="kitchenNow" style="text-align:left;margin:0 0 8px;font-size:13px"></div><div class="fridge" id="things"></div><form class="addfood" id="addThing"><input id="thingIn" placeholder="给家里订点东西，比如：跑步机" maxlength="16"><button class="ghost">下单</button></form></div><div class="wcard"><h3>🧷 冰箱门上的便签</h3><div class="stick" id="stick"></div><form class="addfood" id="addNote"><input id="noteIn" placeholder="给她们留张便签" maxlength="80"><select id="noteTtl" title="贴多久" aria-label="贴多久"><option value="">自动</option><option value="1">1天</option><option value="3">3天</option><option value="7">7天</option><option value="0">不撕</option></select><button class="ghost">贴上</button></form><details class="downs" id="downs"><summary>撕下来的</summary><div id="downList"></div></details></div><div class="wcard wide" style="order:7"><h3>📷 相片墙</h3><div class="pwall" id="pwall">' + (photoWallHtml || '<div class="pempty">还没有照片。会画图的成员碰到好玩的事会拍下来，会画画的成员也会把画挂上来（要先在 config.json 的 photos 里设好画手，见 docs/config.md）。</div>') + '</div></div><div class="wcard wide" style="order:8"><h3>📒 小屋日志</h3><div class="ldays" id="ldays"></div><div class="ldays" id="lkinds"></div><div class="wlog" id="wlog"></div></div>';
-    if (clickable) el.querySelectorAll('[data-dm]').forEach(b => b.onclick = () => open('dm:' + b.dataset.dm, true));
-    renderWorld();
-  }
-}
-let worldData = null;
-async function editFood(body){
-  try { worldData.pantry = (await api('/api/pantry', body)).pantry; $('foodErr').textContent = ''; if (!body.remove) $('foodIn').value = ''; loadWorld(); }
-  catch(err){ $('foodErr').textContent = err.message; }
-}
-async function loadWorld(){ try { worldData = await api('/api/world'); renderWorld(); } catch(e){} loadPhotos(); }
-let photoWallHtml = '';
-async function loadPhotos(){
-  const el = $('pwall'); if (!el) return;
-  let r; try { r = await api('/api/photos?limit=60'); } catch(e){ return; }
-  if (!r.photos.length) return;
-  el.innerHTML = photoWallHtml = r.photos.map(p => { const d = new Date(p.ts * 1000);
-    const when = d.toLocaleString('zh-CN', {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'});
-    return `<figure class="polaroid ${p.kind || 'photo'}" style="margin:0" onclick="window.open('/img/${p.sha}.jpg')"><img loading="lazy" src="/img/${p.sha}.jpg" alt="${esc(p.caption)}">
-      <figcaption><div class="cap">${esc(p.caption)}</div><div class="by">${p.kind === 'art' ? '🎨 ' + esc(nameOf(p.photographer)) + ' 画' : p.kind === 'group' ? '📸 合照 · ' + esc(nameOf(p.photographer)) + ' 拍' : '📷 ' + esc(nameOf(p.photographer))} · ${when}${p.subjects.length ? ' · ' + p.subjects.map(x => esc(nameOf(x))).join('、') : ''}</div></figcaption></figure>`; }).join('');
-}
-let eatAsk = 0;   // the dish whose "how much?" choice is open (owner only)
-const eatChoices = d => [['bite', '尝一口', d.left > 0.3], ['portion', '吃一份', d.left >= 1.25], ['all', '吃光', true]].filter(o => o[2]);
-function dishHtml(d){
-  const bad = d.fresh === '快不行了' || d.fresh === '坏了';
-  const btn = d.place === 'table' ? `<button data-dish="${d.id}" data-to="fridge" title="收进冰箱">🧊 放冰箱</button>` : `<button data-dish="${d.id}" data-to="table" title="拿出来热一热">🍽️ 拿出来</button>`;
-  const head = `<div class="dish q${d.q}"><b>${esc(d.name)}</b> ${+d.qty.toFixed(1)}${esc(d.unit)}<span class="qt">${esc(d.quality)}</span><i>${esc([d.by, d.for ? '留给' + d.for : ''].filter(Boolean).join(' · '))} · <span class="${bad ? 'bad' : ''}">${esc(d.fresh)}</span></i>`;
-  if (eatAsk === d.id && d.left != null) return head + '<span class="acts">' + eatChoices(d).map(o => `<button class="eat" data-eat="${d.id}" data-amount="${o[0]}">${o[1]}</button>`).join('') + '<button data-eat="0" title="先不吃了" aria-label="先不吃了">✕</button></span></div>';
-  const eat = d.left != null ? `<button class="eat" data-eat="${d.id}" title="吃这道菜">😋 吃</button>` : '';   // `left` comes with the server that can serve it
-  return head + `<span class="acts">${eat}${btn}<button data-dish="${d.id}" data-to="toss" title="倒掉">🗑 倒掉</button></span></div>`;
-}
-async function moveDish(id, to){ try { await api('/api/dishes', {id:+id, to}); } catch(e){} loadWorld(); }
-async function eatDish(id, amount){ eatAsk = 0; try { await api('/api/dishes', {id:+id, to:'eat', amount}); } catch(e){} loadWorld(); }
-function eatClick(b){
-  const id = +b.dataset.eat, d = (worldData.dishes || []).find(x => x.id === id);
-  if (b.dataset.amount) return eatDish(id, b.dataset.amount);
-  if (d && eatChoices(d).length === 1) return eatDish(id, 'all');   // only a mouthful left: no need to ask
-  eatAsk = id; renderDishes();
-}
-function renderDishes(){
-  const ds = worldData.dishes || [], table = ds.filter(d => d.place === 'table'), cold = ds.filter(d => d.place === 'fridge');
-  $('table').innerHTML = table.length ? table.map(dishHtml).join('') : '<div style="color:var(--mute);font-size:13px">桌上空着</div>';
-  $('cooked').innerHTML = cold.length ? '<div style="color:var(--mute);font-size:12px">做好的菜</div>' + cold.map(dishHtml).join('') : '';
-  document.querySelectorAll('#table [data-dish],#cooked [data-dish]').forEach(b => b.onclick = () => moveDish(b.dataset.dish, b.dataset.to));
-  document.querySelectorAll('#table [data-eat],#cooked [data-eat]').forEach(b => b.onclick = () => eatClick(b));
-  const out = (worldData.outings || []).map(o => `<div>${o.icon} <b>${esc(o.people)}</b> 在${esc(o.label)}<small>大约 ${new Date(o.until*1000).toTimeString().slice(0,5)} 回来</small></div>`);
-  const pl = (worldData.plans || []).map(p => `<div>${p.icon} <b>${esc(p.when)}</b> ${esc(p.label)} · ${esc(p.by)}约${esc(p.invited)}<small>${p.yes ? '答应了：' + esc(p.yes) : '还没人答应'}${p.no ? ' · 不去：' + esc(p.no) : ''}</small></div>`);
-  $('plans').innerHTML = out.concat(pl).join('') || '<div style="border:0;color:var(--mute)">还没有约</div>';
-}
-function renderWorld(){
-  if (!worldData || !$('fridge')) return;
-  renderDishes();
-  const board = $('newsBoard'), news = worldData.news || [];
-  if (board){
-    board.hidden = !news.length;
-    board.innerHTML = news.length ? '<strong>📰 客厅新闻板</strong>' + news.map(item =>
-      `<p><b>${esc(item.title)}</b>——${esc(item.fact)}</p>`).join('') : '';
-  }
-  $('fridge').innerHTML = worldData.pantry.length ? worldData.pantry.map(p => `<span>${esc(p.item)} ${+p.qty.toFixed(1)}${esc(p.unit)}<button data-rm="${esc(p.item)}" title="拿走" aria-label="拿走 ${esc(p.item)}">×</button></span>`).join('') : '<span>空的</span>';
-  $('fridge').querySelectorAll('[data-rm]').forEach(b => b.onclick = () => editFood({item:b.dataset.rm, remove:true}));
-  $('addFood').onsubmit = e => {
-    e.preventDefault();
-    const m = $('foodIn').value.trim().match(/^(.+?)\s*(\d+(?:\.\d+)?)?\s*([^\d\s]{0,4})$/);
-    if (!m || !m[1]) return;
-    const hasQty = m[2] !== undefined;
-    editFood({item: hasQty ? m[1].trim() : $('foodIn').value.trim(), qty: hasQty ? +m[2] : 1, unit: hasQty ? m[3] : '份'});
-  };
-  $('kitchenNow').textContent = '🍳 ' + worldData.kitchen;
-  $('things').innerHTML = worldData.things.map(t => `<span><i>${esc(t.place)}</i>${esc(t.name)}<button data-thing="${esc(t.name)}" title="处理掉" aria-label="处理掉 ${esc(t.name)}">×</button></span>`).join('')
-    + worldData.coming.map(n => `<span style="border-style:dashed"><i>快递中</i>${esc(n)}</span>`).join('');
-  $('things').querySelectorAll('[data-thing]').forEach(b => b.onclick = async () => { await api('/api/things', {name:b.dataset.thing, remove:true}); loadWorld(); });
-  $('addThing').onsubmit = async e => { e.preventDefault(); const t = $('thingIn').value.trim(); if (!t) return; $('thingIn').value = ''; await api('/api/things', {name:t}); loadWorld(); };
-  const left = n => { if (!n.expires) return '不撕'; const h = (n.expires*1000 - Date.now())/36e5; return h < 1 ? '快过期' : h < 24 ? `还剩${Math.round(h)}小时` : `还剩${Math.round(h/24)}天`; };
-  const ago = t => { const h = (Date.now() - t*1000)/36e5; return h < 1 ? '刚刚' : h < 24 ? `${Math.round(h)}小时前` : `${Math.round(h/24)}天前`; };
-  const how = n => n.status === 'expired' ? `过期了，${esc(n.down_name || '有人')}撕的` : n.status === 'crowded' ? '被新便签挤掉了'
-    : `${esc(n.down_name)}撕的${n.reason ? '：' + esc(n.reason) : ''}`;
-  const downs = worldData.notes_down || [];
-  $('downList').innerHTML = downs.length ? downs.map(n => `<div class="${n.author==='user' && !n.seen ? 'new' : ''}">${n.status==='done' ? '✓' : '·'} <b>${esc(n.name)}</b>「${esc(n.text)}」<i>${how(n)} · ${ago(n.down_at)}</i></div>`).join('') : '<div style="color:var(--mute)">还没有</div>';
-  if (worldData.notes_unseen){ $('downs').open = true; api('/api/notes', {seen:true}).catch(()=>{}); unread.house = false; renderChannels(); }
-  $('stick').innerHTML = worldData.notes.length ? worldData.notes.map(n => `<div><b>${esc(n.name)}</b><span>${esc(n.text)}<i class="ttl">${left(n)}</i></span><button data-note="${n.id}" title="撕掉" aria-label="撕掉这张便签">×</button></div>`).join('') : '<div style="background:none;color:var(--mute)">还没有人贴便签</div>';
-  $('stick').querySelectorAll('[data-note]').forEach(b => b.onclick = async () => { await api('/api/notes', {remove:+b.dataset.note}); loadWorld(); });
-  $('addNote').onsubmit = async e => { e.preventDefault(); const t = $('noteIn').value.trim(); if (!t) return; $('noteIn').value = ''; await api('/api/notes', {text:t, ttl:$('noteTtl').value}); loadWorld(); };
-  for (const [id, m] of Object.entries(worldData.minds)){
-    const mood = document.querySelector(`#appHouse [data-mood="${id}"]`), dec = document.querySelector(`#appHouse [data-decor="${id}"]`);
-    if (mood) mood.textContent = m.mood || '';
-    if (dec) dec.textContent = m.decor ? (dec.dataset.who ? dec.dataset.who + '：' : '') + m.decor : '';
-  }
-  if (!logDay) logDay = worldData.log_days[0].day;
-  if (logDay === worldData.log_days[0].day) logRows = worldData.log;   // today's rows came with the page
-  renderWlog();
-}
-let logDay = null, logKind = 'all', logRows = [];
-const LOG_KINDS = [['all','全部'],['food','吃的'],['out','出门'],['life','作息'],['game','游戏'],['net','上网'],['misc','日常']];
-const kindOf = k => ({meal:'food', fridge:'food', dish:'food', snack:'food', shop:'out', outing:'out', plan:'out', sleep:'life', workout:'life', game:'game', browse:'net', paper:'net'}[k] || 'misc');
-let calOpen = false, calMonth = null;   // calMonth: 'YYYY-MM' being shown
-const pad2 = n => String(n).padStart(2, '0');
-function dayLabel(day){
-  const [y, m, d] = day.split('-').map(Number), wd = '日一二三四五六'[new Date(y, m-1, d).getDay()], t = worldData.log_days[0].day;
-  const prev = new Date(...t.split('-').map((v, i) => i === 1 ? v - 1 : +v)); prev.setDate(prev.getDate() - 1);
-  const yd = `${prev.getFullYear()}-${pad2(prev.getMonth()+1)}-${pad2(prev.getDate())}`;
-  return `${m}月${d}日 周${wd}` + (day === t ? ' · 今天' : day === yd ? ' · 昨天' : '');
-}
-async function pickDay(day){
-  logDay = day; calMonth = day.slice(0, 7);
-  logRows = day === worldData.log_days[0].day ? worldData.log : (await api('/api/world/log?day=' + day)).log;
-  renderWlog(); $('wlog').scrollTop = 0;
-}
-function shiftDay(n){
-  const [y, m, d] = logDay.split('-').map(Number), x = new Date(y, m-1, d + n), day = `${x.getFullYear()}-${pad2(x.getMonth()+1)}-${pad2(x.getDate())}`;
-  if (day <= worldData.log_days[0].day) pickDay(day);
-}
-function calHtml(){
-  const counts = Object.fromEntries(worldData.log_days.map(d => [d.day, d.n])), today = worldData.log_days[0].day;
-  const [y, m] = calMonth.split('-').map(Number), first = new Date(y, m-1, 1).getDay(), n = new Date(y, m, 0).getDate();
-  let cells = '日一二三四五六'.split('').map(w => `<i>${w}</i>`).join('') + '<span></span>'.repeat(first);
-  for (let d = 1; d <= n; d++){
-    const day = `${y}-${pad2(m)}-${pad2(d)}`, c = counts[day] || 0;
-    cells += `<button data-cal="${day}" class="${day===logDay?'on':''} ${day===today?'today':''}" ${day > today ? 'disabled' : ''} title="${c ? c + ' 条' : '没有记录'}">${d}${c ? `<small>${c}</small>` : ''}</button>`;
-  }
-  const next = `${m === 12 ? y + 1 : y}-${pad2(m === 12 ? 1 : m + 1)}`, prev = `${m === 1 ? y - 1 : y}-${pad2(m === 1 ? 12 : m - 1)}`;
-  return `<div class="calhead"><button data-mon="${prev}" aria-label="上个月">‹</button><b>${y}年${m}月</b><button data-mon="${next}" ${next > today.slice(0,7) ? 'disabled' : ''} aria-label="下个月">›</button><button data-cal="${today}" class="ghost">回到今天</button></div><div class="calgrid">${cells}</div>`;
-}
-function renderWlog(){
-  if (!$('wlog')) return;
-  const today = worldData.log_days[0].day;
-  calMonth = calMonth || logDay.slice(0, 7);
-  $('ldays').innerHTML = `<div class="daybar"><button data-step="-1" aria-label="前一天">‹</button><button id="calBtn" class="${calOpen?'on':''}">📅 ${dayLabel(logDay)}<small>${logRows.length} 条</small></button><button data-step="1" ${logDay >= today ? 'disabled' : ''} aria-label="后一天">›</button></div>`
-    + (calOpen ? `<div class="cal">${calHtml()}</div>` : '');
-  $('calBtn').onclick = () => { calOpen = !calOpen; calMonth = logDay.slice(0, 7); renderWlog(); };
-  $('ldays').querySelectorAll('[data-step]').forEach(b => b.onclick = () => shiftDay(+b.dataset.step));
-  $('ldays').querySelectorAll('[data-mon]').forEach(b => b.onclick = () => { calMonth = b.dataset.mon; renderWlog(); });
-  $('ldays').querySelectorAll('[data-cal]').forEach(b => b.onclick = () => { calOpen = false; pickDay(b.dataset.cal); });
-  const count = k => k === 'all' ? logRows.length : logRows.filter(r => kindOf(r.kind) === k).length;
-  $('lkinds').innerHTML = LOG_KINDS.filter(([k]) => k === 'all' || count(k)).map(([k, n]) => `<button class="chip ${k===logKind?'on':''}" data-kind="${k}">${n}<small>${count(k)}</small></button>`).join('');
-  $('lkinds').querySelectorAll('[data-kind]').forEach(b => b.onclick = () => { logKind = b.dataset.kind; renderWlog(); });
-  const rows = logRows.filter(r => logKind === 'all' || kindOf(r.kind) === logKind).reverse();   // newest first
-  $('wlog').innerHTML = rows.map(r => `<div><time>${r.hm}</time>${esc(r.text)}</div>`).join('')
-    || `<div class="d">${logRows.length ? '这一天没有这类记录。' : '这一天还没有记录。吃饭、买菜、睡觉起床都会记在这里。'}</div>`;
-}
-
-/* sidebar */
-const plain = t => t.replace(/\[sticker:[^\]]+\]/g, '[表情]');
-function preview(c){ const m = (store[c]||[]).at(-1); return m ? esc(plain(m.text).slice(0, 28)) : ''; }
-function renderChannels(){
-  const item = (c, av, name, sub) => `<button class="chan ${c===channel?'on':''}" data-c="${c}">${av}
-    <div class="meta"><div class="nm">${esc(name)}</div><div class="sub">${sub}</div></div>${unread[c]?'<span class="dot"></span>':''}</button>`;
-  const where = id => { const s = statusOf(id); return s ? `${stWord(s)} · ${roomName(s.room)}` : ''; };
-  $('channels').innerHTML = item('house', avatar('house'), '小屋', '大家现在在哪')
-    + links.map(l => `<a class="chan" href="${esc(l.url)}" target="_blank" rel="noopener"><div class="av grp">${esc(l.icon || '🔗')}</div><div class="meta"><div class="nm">${esc(l.name)} ↗</div><div class="sub">${esc(l.sub || '')}</div></div></a>`).join('')
-    + (mainPublic || groups.length ? '<div class="sect"><span>群聊</span></div>' : '')
-    + (mainPublic ? item('group', avatar('group'), '大家的客厅', preview('group') || (guest ? `群主和 ${agents.length} 个 AI` : `你和 ${agents.length} 个 AI`)) : '')
-    + groups.map(g => item(g.id, avatar(g.id), g.name + (g.public && !guest && guestChatEnabled ? ' 👀' : ''), preview(g.id) || esc(g.intro) || g.members.map(nameOf).join('、'))).join('')
-    + (guest ? '' : '<div class="sect"><span>私聊</span></div>' + agents.map(a => item('dm:'+a.id, avatar(a.id, true), a.name, preview('dm:'+a.id) || where(a.id))).join(''));
-  $('channels').querySelectorAll('button.chan').forEach(b => b.onclick = () => open(b.dataset.c, true));
-}
-const members = () => (info ? info.members : agents.map(a => a.id)).map(id => byId[id]).filter(Boolean);
-
-function renderChips(){
-  const multi = !channel.startsWith('dm:');
-  const names = multi ? ['@all', ...members().map(a => '@'+a.name), '/认真'] : ['/认真'];
-  $('chips').innerHTML = names.map(n => `<button class="chip">${n}</button>`).join('');
-  $('chips').querySelectorAll('.chip').forEach(b => b.onclick = () => {
-    const t = b.textContent;
-    box.value = t.startsWith('/') ? t + ' ' + box.value.replace(/^\/认真\s*/, '') : box.value + (box.value && !/\s$/.test(box.value) ? ' ' : '') + t + ' ';
-    box.focus(); grow();
-  });
-}
-
-async function open(c, enter){
-  channel = c; unread[c] = false; info = null; hidePop(); $('stkPop').classList.add('hidden');
-  if (enter) $('app').classList.add('chat');
-  const chat = isChat(c);
-  ['log','typing'].forEach(x => $(x).classList.toggle('hidden', !chat));
-  $('notice').classList.toggle('hidden', !chat || guest || !needModels);
-  $('composer').classList.toggle('hidden', !chat || guest);
-  $('guestBar').classList.toggle('hidden', !chat || !guest);
-  $('houseView').classList.toggle('hidden', c !== 'house');
-  $('adminView').classList.toggle('hidden', c !== 'admin');
-  $('editGroup').classList.toggle('hidden', guest || !c.startsWith('g:'));
-  $('patBtn').classList.toggle('hidden', guest || !c.startsWith('dm:'));
-  $('headAv').innerHTML = chanAvatar(c);
-  if (c === 'house' && guest){
-    $('headTitle').textContent = '小屋'; $('headSub').textContent = '看看大家现在在哪、在做什么';
-    houseData = await api('/api/house'); renderHouse($('appHouse'), false, guestWorld); renderChannels(); if (guestWorld) loadWorld(); return;
-  }
-  if (c === 'house'){
-    $('headTitle').textContent = '小屋'; $('headSub').textContent = '点头像可以私聊' + (guestChatEnabled ? ' · 游客也能看到这一页' : '');
-    houseData = await api('/api/house'); renderHouse($('appHouse'), true); renderChannels(); loadWorld(); return;
-  }
-  if (c === 'admin'){
-    $('headTitle').textContent = '后台';
-    renderChannels(); return renderAdmin();
-  }
-  let r;
-  try { r = await api('/api/messages?channel=' + encodeURIComponent(c)); }
-  catch(e){ return open(c === 'group' ? 'house' : 'group', false); }
-  info = r.info; store[c] = r.messages; typing[c] = new Set(r.typing);
-  if (info.kind === 'main' || info.kind === 'group'){ try { for (const p of (await api('/api/polls?channel=' + encodeURIComponent(c))).polls) polls[p.id] = p; } catch(e){} }
-  $('pollBtn').classList.toggle('hidden', !(info.kind === 'main' || info.kind === 'group'));
-  $('headTitle').textContent = info.name; setHeadSub(); renderChips();
-  renderChannels(); renderLog(true); renderTyping();
-}
-function setHeadSub(){
-  if (!info || !isChat(channel)) return;
-  if (info.kind === 'dm'){
-    const s = statusOf(info.members[0]);
-    $('headSub').textContent = (s ? `${stIcon(s)} ${stWord(s)} · ${roomName(s.room)} · ` : '') + '私聊，别的 AI 看不到';
-  } else $('headSub').textContent = (info.intro && info.kind === 'group' ? info.intro + ' · ' : '') + [guest ? '群主' : '我', ...members().map(x => x.name)].join('、')
-    + (!guest && guestChatEnabled && (info.kind === 'main' ? guestMainVisible : groups.some(g => g.id === channel && g.public)) ? ' · 游客能看' : '');
-}
-
-function fmt(text){
-  let h = esc(text);
-  const names = ['all','所有人','全体','大家','群主', ...agents.flatMap(a => [a.name, ...a.aliases])].sort((x,y) => y.length - x.length);
-  const re = new RegExp('@(' + names.map(n => n.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|') + ')', 'gi');
-  h = h.replace(re, '<span class="at">@$1</span>');
-  h = h.replace(/\[图片:([0-9a-f]{64})\]\n?/g, (m, sha) => `<img class="pic" src="/img/${sha}.jpg" alt="图片" onclick="window.open(this.src)">`);
-  return h.replace(/\[sticker:([^\]\n]+)\]/g, (m, label) => {
-    const f = stickers[label.trim()];
-    return f ? `<img class="stk" src="/sticker/${f.split('/').map(encodeURIComponent).join('/')}" alt="${label}" title="${label}">` : m;
-  });
-}
-const onlySticker = t => /^\s*\[sticker:[^\]\n]+\]\s*$/.test(t) && stickers[t.trim().slice(9, -1).trim()];
-const nameOf = s => s === 'user' ? me : (byId[s] ? byId[s].name : (former[s] || s));
-
-/* one message list, used by the chat and by the admin phone (owner = whose bubbles go on the right) */
-function logHtml(msgs, owner){
-  let html = '', day = '';
-  for (const m of msgs){
-    const d = new Date(m.ts*1000), ds = d.toLocaleDateString('zh-CN', {month:'long', day:'numeric'});
-    if (ds !== day){ day = ds; html += `<div class="day">${ds}</div>`; }
-    if (m.sender === 'poll'){ const k = /^🗳️ 投票 #(\d+)「/.exec(m.text); html += k && polls[k[1]] ? pollHtml(polls[k[1]]) : `<div class="news-notice">${esc(m.text)}</div>`; continue; }
-    if (m.sender === 'news' || m.sender === 'alarm'){ html += `<div class="news-notice">${esc(m.text)}</div>`; continue; }
-    if (m.tier === 'system'){ html += `<div class="sys">${esc(nameOf(m.sender))} ${esc(m.text)}</div>`; continue; }
-    const mine = m.sender === owner, t = d.toLocaleTimeString('zh-CN', {hour:'2-digit', minute:'2-digit'});
-    html += `<div class="row ${mine?'me':''}"${!guest && byId[m.sender] ? ` data-pat="${m.sender}" title="双击头像拍一拍"` : ''}>${avatar(m.sender)}<div>
-      <div class="who"><span>${esc(nameOf(m.sender))}</span><span>${t}</span>${m.tier==='strong'?'<span class="tag">认真</span>':''}</div>
-      <div class="bub ${m.tier==='error'?'error':''} ${onlySticker(m.text)?'only':''}">${fmt(m.text)}</div></div></div>`;
-  }
-  return html;
-}
-function renderLog(jump){
-  const log = $('log'), msgs = store[channel] || [];
-  const near = log.scrollHeight - log.scrollTop - log.clientHeight < 160;
-  if (!msgs.length){ log.innerHTML = `<div class="empty">${guest ? '还没人说话。' : channel.startsWith('dm:') ? '说点只想跟 ta 说的。' : '还没人说话。试试 <b>@all 大家好</b>'}</div>`; return; }
-  log.innerHTML = logHtml(msgs, 'user');
-  if (!guest) log.querySelectorAll('[data-pat] > .av').forEach(a => a.ondblclick = () => pat(a.parentElement.dataset.pat));
-  if (jump || near){ log.scrollTop = log.scrollHeight; log.querySelectorAll('img.stk,img.pic').forEach(i => i.onload = () => log.scrollTop = log.scrollHeight); }
-}
-const ACT_TEXT = {wiki:'正在查维基', web:'正在上网查资料', search:'正在翻聊天记录', work:'正在工作区干活', diary:'正在写日记'};
-function renderTyping(){
-  const set = typing[channel] || new Set();
-  const acts = Object.values(activities).filter(a => a.kind && (!a.channel || a.channel === channel))
-    .map(a => `${nameOf(a.agent)} ${ACT_TEXT[a.kind] || '正在忙'}${a.detail ? '：' + a.detail.slice(0, 24) : ''}…`);
-  if (acts.length) $('typing').textContent = acts.join(' · ');
-  else $('typing').textContent = set.size ? [...set].map(nameOf).join('、') + ' 正在输入…' : '';
-}
-
-let wsWasOpen = false, syncTimer = null;
-function upsertMessage(m){
-  const list = (store[m.channel] ||= []);
-  if (m.id != null && list.some(x => x.id === m.id)) return false;
-  if (m.sender === 'user'){
-    const idx = list.findIndex(x => x._pending && x.sender === 'user' && x.text === m.text);
-    if (idx >= 0){ list[idx] = m; return true; }
-  }
-  list.push(m);
-  return true;
-}
-async function syncChat(c){
-  if (!c || !isChat(c)) return;
-  try {
-    const r = await api('/api/messages?channel=' + encodeURIComponent(c));
-    if (c !== channel || !isChat(channel)) return;
-    store[c] = r.messages; typing[c] = new Set(r.typing);
-    renderChannels(); renderLog(false); renderTyping();
-  } catch(e){}
-}
-function connect(){
-  if (ws){ ws.onclose = null; ws.close(); }
-  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
-  ws.onopen = () => {
-    if (syncTimer){ clearInterval(syncTimer); syncTimer = null; }
-    if (wsWasOpen && isChat(channel)) syncChat(channel);
-    wsWasOpen = true;
-  };
-  ws.onmessage = async e => {
-    const ev = JSON.parse(e.data);
-    if (ev.type === 'ping') return;
-    if (ev.type === 'message'){
-      const m = ev.message;
-      if (upsertMessage(m)){
-        if (m.channel === channel) renderLog(m.sender === 'user'); else unread[m.channel] = true;
-        renderChannels();
-      }
-    } else if (ev.type === 'photo'){
-      if (channel === 'house') loadPhotos();
-    } else if (ev.type === 'poll'){
-      polls[ev.poll.id] = ev.poll; if (ev.poll.channel === channel) renderLog(false);
-    } else if (ev.type === 'typing'){
-      const s = (typing[ev.channel] ||= new Set()); ev.on ? s.add(ev.agent) : s.delete(ev.agent);
-      if (ev.channel === channel) renderTyping();
-    } else if (ev.type === 'activity'){
-      if (ev.kind) activities[ev.agent] = ev; else delete activities[ev.agent];
-      if (isChat(channel)) renderTyping();
-    } else if (ev.type === 'house'){
-      if (ev.house.agents.some(a => !byId[a.id])){
-        const [state, set] = await Promise.all([api('/api/state'), api('/api/stickers')]);
-        agents = state.agents; byId = Object.fromEntries(agents.map(a => [a.id, a]));
-        stickers = Object.fromEntries(set.stickers.map(x => [x.label, x.file]));
-        if (channel === 'group' && info) info.members = agents.map(a => a.id);
-        if (isChat(channel)) { renderChips(); renderLog(false); }
-      }
-      const swapped = ev.house.agents.some(x => byId[x.id] && (byId[x.id].av||'') !== (x.av||''));
-      houseData = ev.house; for (const x of ev.house.agents) if (byId[x.id]) Object.assign(byId[x.id], {avatar:x.avatar, av:x.av, af:x.af});
-      renderChannels(); if (swapped && channel !== 'house') renderLog(false);
-      if (channel === 'house'){ renderHouse($('appHouse'), !guest, !guest || guestWorld); } else setHeadSub();
-    } else if (ev.type === 'members'){
-      await refreshMembers();
-    } else if (ev.type === 'stickers'){
-      stickers = Object.fromEntries((await api('/api/stickers')).stickers.map(x => [x.label, x.file]));
-      if (isChat(channel)) renderLog(false);
-    } else if (ev.type === 'world'){
-      if (channel === 'house') loadWorld();
-    } else if (ev.type === 'notes'){
-      if (channel === 'house') loadWorld(); else if (ev.unseen){ unread.house = true; renderChannels(); }
-    } else if (ev.type === 'groups'){
-      const ch = await api('/api/channels'); groups = ch.groups; mainPublic = ch.main !== false; renderChannels();
-      if (channel.startsWith('g:') || channel === 'group') open(channel, false);
-    }
-  };
-  ws.onclose = e => {
-    if (e.code === 4401) return boot();
-    if (!syncTimer) syncTimer = setInterval(() => { if (isChat(channel)) syncChat(channel); }, 3000);
-    setTimeout(connect, 2000);
-  };
-}
-
-/* the member list, avatars or stickers changed (here or in another tab) */
-async function refreshMembers(){
-  const [state, set, house] = await Promise.all([api('/api/state'), api('/api/stickers'), api('/api/house')]);
-  agents = state.agents; byId = Object.fromEntries(agents.map(a => [a.id, a])); former = state.former || {};
-  stickers = Object.fromEntries(set.stickers.map(x => [x.label, x.file]));
-  myAvatar = state.my_avatar; needModels = !!state.needs_models; guestChatEnabled = !!state.guest_chat_enabled; avVer = Date.now(); houseData = house;
-  if (channel.startsWith('dm:') && !byId[channel.slice(3)]) return open('group', false);
-  if (channel === 'group' && info) info.members = agents.map(a => a.id);
-  $('notice').classList.toggle('hidden', !isChat(channel) || guest || !needModels);
-  $('headAv').innerHTML = chanAvatar(channel);
-  renderChannels();
-  if (isChat(channel)){ renderChips(); renderLog(false); setHeadSub(); }
-  else if (channel === 'house') renderHouse($('appHouse'), !guest, !guest || guestWorld);
-  else if (channel === 'admin' && $('modal2').classList.contains('hidden')) renderAdmin();
-}
-
-/* groups */
-let editing = null;
-function groupDialog(g){
-  editing = g; $('gfErr').textContent = '';
-  $('gfTitle').textContent = g ? '群设置' : '拉个群'; $('gfSave').textContent = g ? '保存' : '建群';
-  $('gfName').value = g ? g.name : ''; $('gfIntro').value = g ? g.intro : ''; $('gfPublic').checked = !!(g && g.public);
-  $('gfPicks').innerHTML = agents.map(a => `<label class="pick"><input type="checkbox" value="${a.id}" ${!g || g.members.includes(a.id) ? 'checked' : ''}>${face(a)}<span>${a.name}</span></label>`).join('');
-  $('modal').classList.remove('hidden'); $('gfName').focus();
-}
-$('newGroup').onclick = () => groupDialog(null);
-$('editGroup').onclick = () => groupDialog(groups.find(g => g.id === channel));
-$('gfCancel').onclick = () => $('modal').classList.add('hidden');
-$('groupForm').onsubmit = async e => {
-  e.preventDefault();
-  const body = {name:$('gfName').value, intro:$('gfIntro').value, public:$('gfPublic').checked, members:[...$('gfPicks').querySelectorAll('input:checked')].map(i => i.value)};
-  try {
-    const r = await api(editing ? '/api/groups/' + editing.id.slice(2) : '/api/groups', body);
-    $('modal').classList.add('hidden');
-    groups = (await api('/api/channels')).groups;
-    open(editing ? editing.id : r.id, true);
-  } catch(err){ $('gfErr').textContent = err.message; }
-};
-
-/* admin */
-let phones = [], phoneOf = null, phoneChat = null;
-async function loadPhones(){
-  phones = (await api('/api/admin/phones')).phones;
-  if (!phones.some(p => p.id === phoneOf)){ phoneOf = phones[0].id; phoneChat = null; }
-  renderPhones();
-}
-function renderPhones(){
-  $('phones').innerHTML = phones.map(p => `<button class="ptile ${p.id===phoneOf?'on':''}" data-p="${p.id}">${face(byId[p.id])}<span>${byId[p.id].name}</span><small>${p.status} · ${p.chats.length} 个聊天</small></button>`).join('');
-  $('phones').querySelectorAll('[data-p]').forEach(b => b.onclick = () => { phoneOf = b.dataset.p; phoneChat = null; renderPhones(); });
-  const p = phones.find(x => x.id === phoneOf);
-  document.querySelector('.phone').classList.toggle('inchat', !!phoneChat);
-  $('plist').innerHTML = `<button class="chan ${phoneChat==='diary'?'on':''}" data-pc="diary"><div class="meta"><div class="nm">📔 日记<span class="lock">🔒</span></div><div class="sub">ta 每天睡前自己写的</div></div></button>
-    <button class="chan ${phoneChat==='mind'?'on':''}" data-pc="mind"><div class="meta"><div class="nm">💭 心里话<span class="lock">🔒</span></div><div class="sub">心情、精力、对每个人的看法</div></div></button>
-    <button class="chan ${phoneChat==='usage'?'on':''}" data-pc="usage"><div class="meta"><div class="nm">📊 用量</div><div class="sub">每天调用了几次、用了多少 token</div></div></button>` + p.chats.map(c => `<button class="chan ${c.channel===phoneChat?'on':''}" data-pc="${c.channel}">
-    <div class="meta"><div class="nm">${esc(c.title)}${c.hidden?'<span class="lock">🔒</span>':''}</div><div class="sub">${esc(plain(c.last)) || '还没说过话'}</div></div></button>`).join('');
-  $('plist').querySelectorAll('[data-pc]').forEach(b => b.onclick = () => openPhoneChat(b.dataset.pc));
-  if (!phoneChat){ $('phead').innerHTML = `${byId[phoneOf].name} 的手机<small>${p.room} · ${p.status}。点一个聊天打开</small>`; $('plog').innerHTML = ''; $('pmem').classList.add('hidden'); }
-}
-async function openPhoneChat(c){
-  phoneChat = c; renderPhones();
-  if (c === 'mind'){
-    const r = await api('/api/admin/mind?agent=' + phoneOf);
-    $('phead').innerHTML = `${byId[phoneOf].name} 的心里话<small>精力 ${r.energy}/100（${r.energy_word}）${r.mood ? ' · 心情：' + esc(r.mood) : ''}</small>`;
-    $('pmem').classList.add('hidden');
-    $('plog').innerHTML = (r.decor ? `<div class="day">房间</div><div class="bub">${esc(r.decor)}</div>` : '')
-      + (r.feed ? `<div class="day">刚才刷到的</div><div class="bub">${esc(r.feed)}</div>` : '')
-      + (r.relations.length ? '<div class="day">对每个人的看法</div>' + r.relations.map(x => `<div class="bub"><b>${esc(x.name)}</b>　${esc(x.text)}</div>`).join('') : '<div class="empty">还没有记下对谁的看法。每天写日记时会更新。</div>');
-    return;
-  }
-  if (c === 'usage'){
-    const r = await api('/api/admin/usage?days=30'), who = phoneOf, tk = n => n >= 1e6 ? (n/1e6).toFixed(2) + 'M' : n >= 1e3 ? (n/1e3).toFixed(1) + 'k' : String(n);
-    const row = (name, u) => `<tr><td>${name}</td><td>${u.calls}</td><td>${tk(u.tin)}</td><td>${tk(u.tout)}</td><td>${tk(u.tin + u.tout)}</td><td>${u.exact === u.calls ? '实测' : u.exact ? `${u.exact}/${u.calls} 实测` : '估算'}</td></tr>`;
-    const head = '<tr><th></th><th>调用</th><th>输入</th><th>输出</th><th>合计</th><th>来源</th></tr>';
-    $('phead').innerHTML = `${byId[who].name} 的用量<small>${r.since ? '从 ' + new Date(r.since*1000).toLocaleDateString('zh-CN') + ' 开始记' : '还没有记录，从这次重启后开始记'} · 单位 token</small>`;
-    $('pmem').classList.add('hidden');
-    const b = r.budget;
-    const reasons = {
-      'monthly budget reached': '本月 API 预算已用完',
-      'no key': '缺少 API 密钥',
-      'HTTP 402, prepaid balance is empty': '预付余额已用完',
-      'Gemini API monthly spend cap or quota reached': 'AI Studio 月度上限或配额已用完',
-      'Gemini API rate limit or quota exhausted': 'API 限流或配额已耗尽',
-      'repeated timeout': 'API 连续请求失败，最近一次超时',
-      'repeated HTTP 5xx': 'API 连续返回 5xx',
-      'Gemini API key rejected': 'API 密钥被拒绝',
-    };
-    const recovery = b && ({
-      next_month: '下月 1 日自动重试 API',
-      cooldown: b.retry_at ? new Date(b.retry_at * 1000).toLocaleString() + ' 后重试 API' : '',
-      restart: '重启后重试 API',
-      configuration: '配置密钥后恢复',
-    })[b.recovery];
-    const bud = b ? `<div class="day">Gemini API 本月 $${b.month_usd.toFixed(2)}${b.cap_usd == null ? '（没设上限）' : ' / $' + Number(b.cap_usd).toFixed(2)}</div>
-      ${b.paused ? `<div class="day">Gemini API 暂停中 · ${esc(reasons[b.paused] || b.paused)}${recovery ? ' · ' + esc(recovery) : ''}</div>` : ''}` : '';
-    $('plog').innerHTML = bud + (r.days.length ? r.days.map(d => {
-      const all = Object.values(d.agents).reduce((a, u) => ({calls:a.calls+u.calls, tin:a.tin+u.tin, tout:a.tout+u.tout, exact:a.exact+u.exact}), {calls:0, tin:0, tout:0, exact:0});
-      return `<div class="day">${d.day}</div><table class="utab">${head}${d.agents[who] ? row('<b>' + byId[who].name + '</b>', d.agents[who]) : ''}`
-        + Object.entries(d.agents).filter(([a]) => a !== who && byId[a]).map(([a, u]) => row(byId[a].name, u)).join('') + row('全家', all) + '</table>';
-    }).join('') + '<div class="day">没报数字的调用按字数估算。走命令行订阅的线路每次调用还带着命令行工具自己的系统提示，输入会比聊天内容大得多。负责记忆摘要和饭菜旁白的那位（小屋设置里的“后台小工”）名下还包括这些调用。</div>'
-      : '<div class="empty">还没有记录。从这次重启之后的每次调用都会记下来。</div>');
-    return;
-  }
-  if (c === 'diary'){
-    const d = (await api('/api/admin/diary?agent=' + phoneOf)).entries;
-    $('phead').innerHTML = `${byId[phoneOf].name} 的日记<small>${d.length} 篇 · 写完会成为 ta 的长期记忆</small>`;
-    $('pmem').classList.add('hidden');
-    $('plog').innerHTML = d.length ? d.map(e => `<div class="day">${e.day}</div><div class="bub">${esc(e.text)}</div>`).join('') : '<div class="empty">还没写过。每天晚上睡着后会写一篇。</div>';
-    return;
-  }
-  const r = await api('/api/admin/messages?channel=' + encodeURIComponent(c));
-  const p = phones.find(x => x.id === phoneOf), chat = p.chats.find(x => x.channel === c);
-  $('phead').innerHTML = `${esc(chat.title)}<small>${r.info.intro ? esc(r.info.intro) + ' · ' : ''}${r.messages.length} 条 · 从 ${byId[phoneOf].name} 的视角</small>`;
-  $('pmem').classList.toggle('hidden', !r.memory); $('pmem').classList.remove('open'); $('pmem').textContent = r.memory ? 'ta 们对更早内容的记忆（' + r.memory.length + ' 字）：\n' + r.memory : '';
-  $('pmem').onclick = () => $('pmem').classList.toggle('open');
-  $('plog').innerHTML = r.messages.length ? logHtml(r.messages, phoneOf) : '<div class="empty">空的</div>';
-  $('plog').scrollTop = $('plog').scrollHeight;
-}
-$('toAdmin').onclick = () => open('admin', true);
-/* admin: tabs */
-let adminTab = 'phones', adm = null, stkOwner = '';
-const TABS = [['phones','📱 手机'], ['members','👥 成员管理'], ['stickers','🖼️ 表情包'], ['settings','⚙️ 小屋设置']];
-const TAB_SUB = {phones:'每个 AI 的手机：只能看，不能发。带 🔒 的是你平时看不到的聊天', members:'加新成员、改人设、接模型、填 API key。key 只存在你电脑上的 .env 里',
-  stickers:'文件名就是表情名：AI 靠名字选图，所以名字要有意义', settings:'这个家的基本设定'};
-function renderAdmin(){
-  $('atabs').innerHTML = TABS.map(([k, n]) => `<button class="chip ${k===adminTab?'on':''}" data-tab="${k}">${n}</button>`).join('');
-  $('atabs').querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { adminTab = b.dataset.tab; renderAdmin(); });
-  TABS.forEach(([k]) => $('pane_' + k).classList.toggle('hidden', k !== adminTab));
-  $('headSub').textContent = TAB_SUB[adminTab];
-  return {phones:loadPhones, members:loadMembers, stickers:loadStickers, settings:loadSettings}[adminTab]();
-}
-const upload = async (url, file) => {
-  const r = await fetch(url, {method:'POST', headers:{'Content-Type': file.type}, body:file});
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.detail || '上传失败');
-  return j;
-};
-const models = v => Array.isArray(v) ? v.join(', ') : (v || '');
-const h2t = h => pad2(Math.floor(h)) + ':' + pad2(Math.round(h % 1 * 60) % 60);
-const t2h = t => { const [a, b] = (t || '0:0').split(':').map(Number); return a + (b || 0) / 60; };
-const closeMember = () => $('modal2').classList.add('hidden');
-
-/* admin: members */
-async function loadMembers(){
-  adm = await api('/api/admin/members');
-  const badge = m => m.provider === 'mock' ? '<span class="rt demo">演示模式</span>' : m.ready ? '<span class="rt ok">✓ 已接上</span>' : '<span class="rt no">还没填 key</span>';
-  $('pane_members').innerHTML = `<div class="mgrid">
-    <button class="mcard add" id="addMember"><div class="av grp">＋</div><b>添加新成员</b><small>名字、人设、模型、头像</small></button>
-    <button class="mcard add" id="quickBtn"><div class="av grp">⚡</div><b>一键接入</b><small>一个 key 让全家都能说话</small></button>`
-    + adm.members.map(m => `<button class="mcard" data-m="${m.id}">${face(m)}<b>${esc(m.name)}</b><small>${esc(m.provider === 'mock' ? '随机台词' : models(m.light) || '还没选模型')}</small>${badge(m)}</button>`).join('') + '</div>';
-  $('addMember').onclick = () => memberDialog(null);
-  $('quickBtn').onclick = quickDialog;
-  $('pane_members').querySelectorAll('[data-m]').forEach(b => b.onclick = () => memberDialog(adm.members.find(m => m.id === b.dataset.m)));
-}
-const PERSONA_HELP = `我在搭一个“AI 小屋”：几个 AI 角色住在一起，在群里像室友一样聊天。请帮我给一个新角色写人设。
-要求：用第二人称（“你是……”），300 字以内，按下面的小标题写，每段一两句，具体、有小毛病、别写成完美人设：
-你是 <名字>。
-【来历】ta 是怎么来到这个家的
-【样子】外表上最有辨识度的两三点
-【性格内核】做事的方式、在意什么、嘴上和心里不一样的地方
-【说话】句子长短、口头禅（少量）、什么时候话多什么时候话少
-【和大家】对群主是什么态度；和别的室友怎么相处
-【别做】最容易演过头的地方，提醒自己别每句都这样
-
-我对这个角色的想法：<在这里写你的想法，比如“一个嘴硬心软、爱吃辣的程序员女孩”>`;
-function memberDialog(m){
-  const isNew = !m;
-  m = m || {id:'', name:'', emoji:'🙂', color:'#' + Math.floor(Math.random()*0x888888 + 0x444444).toString(16).padStart(6, '0'), aliases:[], interests:[], provider:'api', base_url:'', key_env:'',
-    light:'', strong:'', max_tokens:2000, sleep:[0, 7.5], habits:{working:3, gaming:1, relaxing:2, exercising:0.5}, persona:'', extra:{}};
-  const hb = m.habits || {};
-  let avatarFile = null;
-  $('memberForm').innerHTML = `
-    <div class="fhead"><div id="mfAv" title="点一下换头像">${isNew ? `<div class="av" style="background-color:${m.color}">${esc(m.emoji)}</div>` : face(m)}</div>
-      <div style="flex:1"><h1>${isNew ? '添加新成员' : esc(m.name)}</h1><p style="margin:0">${isNew ? 'ta 会拖着行李箱搬进来，大家会欢迎 ta' : 'id：' + m.id + ' · 点头像可以换图'}</p></div></div>
-    <input type="file" id="mfFile" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden">
-    <div class="frow"><div><label>名字</label><input id="mfName" maxlength="16" value="${esc(m.name)}" required></div>
-      <div><label>英文 id（不能改）</label><input id="mfId" maxlength="24" value="${esc(m.id)}" ${isNew ? '' : 'disabled'} placeholder="比如 xiaoming" required></div>
-      <div><label>表情符号</label><input id="mfEmoji" maxlength="4" value="${esc(m.emoji)}"></div>
-      <div><label>主题色</label><input id="mfColor" type="color" value="${esc(m.color)}"></div></div>
-    <label>别名（@ 这些名字也能叫到 ta，用逗号隔开）</label><input id="mfAliases" value="${esc((m.aliases || []).join('，'))}">
-    <label>人设</label><textarea id="mfPersona" rows="9" placeholder="你是……（ta 是谁、什么性格、怎么说话、和大家的关系）" required>${esc(m.persona)}</textarea>
-    <div class="hint">不会写？<button type="button" class="linkish" id="mfHelp" style="margin:0;text-decoration:underline">复制一段提示词</button>，贴给任意 AI，让它帮你写，再把结果贴回来。</div>
-    <label>感兴趣的话题（消息里出现这些词时 ta 更想接话，用逗号隔开）</label><input id="mfInterests" value="${esc((m.interests || []).join('，'))}">
-
-    <div class="fsec">接哪个模型</div>
-    <div class="frow"><div><label>平台（选一个自动填地址）</label><select id="mfPreset"><option value="">— 保持现在的 —</option>${adm.presets.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></div>
-      <div><label>线路类型</label><select id="mfProvider">${Object.entries(adm.providers).map(([k, n]) => `<option value="${k}" ${k===m.provider?'selected':''}>${esc(n)}</option>`).join('')}</select></div></div>
-    <div id="mfApi"><label>接口地址（base_url）</label><input id="mfBase" value="${esc(m.base_url || '')}" placeholder="https://…/v1"></div>
-    <div class="frow"><div><label>日常聊天用的模型</label><input id="mfLight" value="${esc(models(m.light))}" placeholder="到平台的模型列表里复制模型名"></div>
-      <div><label>认真回答用的模型（可不填）</label><input id="mfStrong" value="${esc(models(m.strong))}" placeholder="不填就和日常的一样"></div></div>
-    <div id="mfKeyRow"><label>API key</label><input id="mfKey" type="password" autocomplete="off" placeholder="${m.key_set ? '已保存（结尾 ' + esc(m.key_tail || '····') + '），留空就不改' : '粘贴这个平台的 API key'}">
-      <div class="hint">只保存在你这台电脑的 .env 文件里，不会写进 config.json，也不会再显示出来。</div></div>
-
-    <div class="fsec">作息</div>
-    <div class="frow"><div><label>平时几点睡</label><input id="mfSleep" type="time" value="${h2t((m.sleep || [0, 7.5])[0])}"></div>
-      <div><label>平时几点起</label><input id="mfWake" type="time" value="${h2t((m.sleep || [0, 7.5])[1])}"></div></div>
-    <details><summary>更多设置（爱干嘛、回复长度、房间名、高级 JSON）</summary>
-      <label>没人找 ta 的时候，各种状态的比重（数字越大越常见）</label>
-      <div class="frow"><div><label>💻 工作</label><input id="mfHw" type="number" step="0.1" min="0" max="10" value="${hb.working ?? 3}"></div>
-        <div><label>🎮 打游戏</label><input id="mfHg" type="number" step="0.1" min="0" max="10" value="${hb.gaming ?? 1}"></div>
-        <div><label>☕ 休息</label><input id="mfHr" type="number" step="0.1" min="0" max="10" value="${hb.relaxing ?? 2}"></div>
-        <div><label>🏋️ 健身</label><input id="mfHe" type="number" step="0.1" min="0" max="10" value="${hb.exercising ?? 0.5}"></div></div>
-      <div class="frow"><div><label>最多回多少 token</label><input id="mfMax" type="number" min="200" max="64000" value="${m.max_tokens || 2000}"></div>
-        <div><label>温度（可不填）</label><input id="mfTemp" type="number" step="0.1" min="0" max="2" value="${m.temperature ?? ''}"></div>
-        <div><label>超时秒数（可不填）</label><input id="mfTimeout" type="number" min="10" max="900" value="${m.timeout ?? ''}"></div></div>
-      <div class="frow"><div><label>房间名（可不填）</label><input id="mfRoom" maxlength="20" value="${esc(m.room_name || '')}" placeholder="${esc(m.name || 'ta')} 的房间"></div>
-        <div><label>key 的变量名（可不填）</label><input id="mfKeyEnv" value="${esc(m.key_env || '')}" placeholder="自动起名"></div></div>
-      <label>网上的外号（用逗号隔开，可不填）</label><input id="mfNick" value="${esc((m.nicknames || []).join('，'))}">
-      <label>高级（JSON）：备用线路 fallbacks、思考强度等，见 docs/config.md</label><textarea id="mfExtra" rows="4" spellcheck="false" style="font-family:ui-monospace,Consolas,monospace;font-size:12px">${esc(JSON.stringify(m.extra || {}, null, 1))}</textarea>
-    </details>
-    <div class="btnrow"><button class="primary" id="mfSave">${isNew ? '让 ta 搬进来' : '保存'}</button>
-      ${isNew ? '' : '<button type="button" class="ghost" id="mfTest">测试一下</button><button type="button" class="ghost danger" id="mfRemove">让 ta 搬走</button>'}
-      <button type="button" class="ghost" id="mfCancel">取消</button></div>
-    <div class="err" id="mfErr"></div>`;
-  const sync = () => {
-    const p = $('mfProvider').value, isApi = p === 'api';
-    $('mfApi').classList.toggle('hidden', !(isApi || p === 'anthropic_api'));
-    $('mfKeyRow').classList.toggle('hidden', !['api', 'anthropic_api', 'gemini_api'].includes(p));
-  };
-  sync(); $('mfProvider').onchange = sync;
-  $('mfPreset').onchange = () => {
-    const p = adm.presets.find(x => x.id === $('mfPreset').value); if (!p) return;
-    $('mfProvider').value = p.provider; $('mfBase').value = p.base_url; $('mfKeyEnv').value = p.key_env;
-    if (p.light) $('mfLight').value = p.light; if (p.strong) $('mfStrong').value = p.strong;
-    try { const ex = JSON.parse($('mfExtra').value || '{}'); adm.route_extras.forEach(k => delete ex[k]); $('mfExtra').value = JSON.stringify(ex, null, 1); } catch(e){}
-    $('mfKey').placeholder = adm.env_keys.includes(p.key_env) ? '这个平台的 key 已经保存过了，留空就用它' : '粘贴这个平台的 API key';
-    sync();
-  };
-  $('mfAv').onclick = () => $('mfFile').click();
-  $('mfFile').onchange = () => { avatarFile = $('mfFile').files[0]; if (avatarFile) $('mfAv').innerHTML = `<div class="av" style="background-image:url(${URL.createObjectURL(avatarFile)})"></div>`; };
-  $('mfHelp').onclick = async () => { try { await navigator.clipboard.writeText(PERSONA_HELP); $('mfHelp').textContent = '已复制 ✓'; } catch(e){ $('mfPersona').value = PERSONA_HELP; } };
-  if (isNew) $('mfName').oninput = () => { if (!$('mfId').dataset.touched) $('mfId').value = $('mfName').value.toLowerCase().replace(/[^a-z0-9_]/g, '').replace(/^[^a-z]+/, '').slice(0, 24); };
-  $('mfId').oninput = () => $('mfId').dataset.touched = '1';
-  $('mfCancel').onclick = closeMember;
-  const say = (t, ok) => { $('mfErr').textContent = t; $('mfErr').className = ok ? 'err ok' : 'err'; };
-  const collect = () => ({id: $('mfId').value.trim(), new: isNew, name: $('mfName').value, emoji: $('mfEmoji').value, color: $('mfColor').value,
-    aliases: $('mfAliases').value, nicknames: $('mfNick').value, interests: $('mfInterests').value, persona: $('mfPersona').value,
-    provider: $('mfProvider').value, base_url: $('mfBase').value, light: $('mfLight').value, strong: $('mfStrong').value,
-    api_key: $('mfKey').value, key_env: $('mfKeyEnv').value, max_tokens: $('mfMax').value, temperature: $('mfTemp').value, timeout: $('mfTimeout').value,
-    room_name: $('mfRoom').value, sleep: [t2h($('mfSleep').value), t2h($('mfWake').value)],
-    habits: {working: $('mfHw').value, gaming: $('mfHg').value, relaxing: $('mfHr').value, exercising: $('mfHe').value}, extra: $('mfExtra').value});
-  const save = async () => {
-    const r = await api('/api/admin/member', collect());
-    if (avatarFile){ await upload('/api/admin/avatar/' + r.member.id, avatarFile); avatarFile = null; }
-    return r.member;
-  };
-  $('memberForm').onsubmit = async e => {
-    e.preventDefault(); say('保存中…', true);
-    try { await save(); closeMember(); loadMembers(); } catch(err){ say(err.message); }
-  };
-  if (!isNew){
-    $('mfTest').onclick = async () => {
-      say('先保存，再让 ta 说一句话…', true);
-      try {
-        const saved = await save(), r = await api(`/api/admin/member/${saved.id}/test`, {});
-        r.ok ? say(`✓ ${saved.name}：「${r.text}」（${r.seconds} 秒）`, true) : say('没接通：' + r.error);
-      } catch(err){ say(err.message); }
-    };
-    $('mfRemove').onclick = async () => {
-      if (!$('mfRemove').dataset.sure){ $('mfRemove').dataset.sure = '1'; $('mfRemove').textContent = '确定让 ta 搬走？再点一次'; return; }
-      try { await api(`/api/admin/member/${m.id}/remove`, {}); closeMember(); loadMembers(); } catch(err){ say(err.message); }
-    };
-  }
-  $('modal2').classList.remove('hidden'); (isNew ? $('mfName') : $('mfPersona')).focus();
-}
-function quickDialog(){
-  $('memberForm').innerHTML = `<h1>⚡ 一键接入</h1><p>用同一个平台、同一个 key，让全家每个人都能说话。之后还可以在每个人的卡片里单独换模型。</p>
-    <label>平台</label><select id="qkPreset">${adm.presets.filter(p => p.id !== 'mock').map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select>
-    <div id="qkBaseRow"><label>接口地址（base_url）</label><input id="qkBase" placeholder="https://…/v1"></div>
-    <div class="frow"><div><label>日常聊天用的模型</label><input id="qkLight" placeholder="到平台的模型列表里复制模型名" required></div>
-      <div><label>认真回答用的模型（可不填）</label><input id="qkStrong" placeholder="不填就和日常的一样"></div></div>
-    <div id="qkKeyRow"><label>API key</label><input id="qkKey" type="password" autocomplete="off" placeholder="粘贴这个平台的 API key">
-      <div class="hint">只保存在你这台电脑的 .env 文件里。小屋聊天多、话短，选便宜快速的模型就很好。</div></div>
-    <div class="btnrow"><button class="primary" id="qkSave">全家接上</button><button type="button" class="ghost" id="qkDemo">全部切到演示模式</button><button type="button" class="ghost" id="qkCancel">取消</button></div>
-    <div class="err" id="mfErr"></div>`;
-  const cur = () => adm.presets.find(x => x.id === $('qkPreset').value);
-  const sync = () => { const p = cur(); $('qkBase').value = p.base_url; $('qkBaseRow').classList.toggle('hidden', p.provider !== 'api');
-    $('qkLight').value = p.light; $('qkStrong').value = p.strong; $('qkKeyRow').classList.toggle('hidden', p.id === 'ollama');
-    $('qkKey').placeholder = adm.env_keys.includes(p.key_env) ? '这个平台的 key 已经保存过了，留空就用它' : '粘贴这个平台的 API key'; };
-  sync(); $('qkPreset').onchange = sync;
-  $('qkCancel').onclick = closeMember;
-  const go = async body => { try { await api('/api/admin/quick', body); closeMember(); loadMembers(); } catch(err){ $('mfErr').textContent = err.message; } };
-  $('qkDemo').onclick = () => go({provider:'mock'});
-  $('memberForm').onsubmit = e => { e.preventDefault(); const p = cur();
-    go({provider: p.provider, base_url: $('qkBase').value, key_env: p.key_env, light: $('qkLight').value, strong: $('qkStrong').value, api_key: $('qkKey').value}); };
-  $('modal2').classList.remove('hidden');
-}
-$('noticeGo').onclick = async () => { adminTab = 'members'; await open('admin', true); quickDialog(); };
-$('noticeDemo').onclick = async () => { try { await api('/api/admin/quick', {provider:'mock'}); } catch(e){} };
-
-/* admin: stickers */
-async function loadStickers(){
-  const packs = (await api('/api/admin/stickers')).packs;
-  if (stkOwner && !byId[stkOwner]) stkOwner = '';
-  const list = packs[stkOwner] || [], who = stkOwner ? byId[stkOwner].name : '大家';
-  $('pane_stickers').innerHTML = `<div class="atabs"><button class="chip ${stkOwner===''?'on':''}" data-o="">通用（${(packs['']||[]).length}）</button>`
-    + agents.map(a => `<button class="chip ${stkOwner===a.id?'on':''}" data-o="${a.id}">${esc(a.name)}（${(packs[a.id]||[]).length}）</button>`).join('') + `</div>
-    <div class="spane"><label class="drop" id="stkDrop">把图片拖到这里，或者点一下选图（可以一次选很多张）<br>png / jpg / webp / gif，每张 4MB 以内 · <b>文件名就是表情名</b>，比如 无语.png<input type="file" id="stkFile" multiple accept="image/png,image/jpeg,image/webp,image/gif" class="hidden"></label>
-      <div class="hint" id="stkMsg">${stkOwner ? `这一组只有 ${esc(who)} 自己会发（你也能发）。ta 还能用 [换头像 表情名] 把其中一张换成头像。` : '通用表情：每个 AI 都可能发，你也能发。'}</div>
-      <div class="sgrid">${list.map(x => `<div class="scell"><img loading="lazy" src="/sticker/${x.file.split('/').map(encodeURIComponent).join('/')}?v=${avVer}" alt=""><span title="${esc(x.label)}">${esc(x.label)}</span><button data-rm="${esc(x.file)}" title="移除" aria-label="移除 ${esc(x.label)}">×</button></div>`).join('') || '<div class="hint">这一组还没有表情。</div>'}</div></div>`;
-  $('pane_stickers').querySelectorAll('[data-o]').forEach(b => b.onclick = () => { stkOwner = b.dataset.o; loadStickers(); });
-  $('pane_stickers').querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => { await api('/api/admin/sticker/remove', {file:b.dataset.rm}); loadStickers(); });
-  const send = async files => {
-    let done = 0, bad = [];
-    for (const f of files){
-      $('stkMsg').textContent = `上传中 ${done + bad.length + 1}/${files.length}…`;
-      try { await upload(`/api/admin/sticker?owner=${encodeURIComponent(stkOwner)}&label=${encodeURIComponent(f.name.replace(/\.[^.]+$/, ''))}`, f); done++; }
-      catch(err){ bad.push(`${f.name}：${err.message}`); }
-    }
-    await loadStickers();
-    if (bad.length) $('stkMsg').textContent = `传好 ${done} 张；没传上的：` + bad.join('；');
-  };
-  $('stkFile').onchange = () => send([...$('stkFile').files]);
-  const drop = $('stkDrop');
-  drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
-  drop.ondragleave = () => drop.classList.remove('over');
-  drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); send([...e.dataTransfer.files].filter(f => f.type.startsWith('image/'))); };
-}
-
-/* admin: settings */
-async function loadSettings(){
-  const s = await api('/api/admin/settings');
-  $('pane_settings').innerHTML = `<form class="card wide setform" id="setForm" style="width:100%">
-    <div class="fhead"><div id="myAv" title="点一下换头像">${avatar('user')}</div><div style="flex:1"><h1>${esc(me)}</h1><p style="margin:0">点头像换成你自己的图</p></div></div>
-    <input type="file" id="myFile" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden">
-    <label>群主是谁（写给 AI 们看的：你是谁、做什么的、她们该怎么称呼你）</label>
-    <textarea id="stIntro" rows="3" maxlength="600" placeholder="${esc(s.owner_intro_default)}">${esc(s.owner_intro)}</textarea>
-    <div class="frow"><div><label>小屋的时区</label><input id="stZone" list="zones" value="${esc(s.timezone)}" placeholder="跟这台电脑一样"><datalist id="zones">${['Asia/Shanghai','Asia/Tokyo','Asia/Singapore','Europe/London','Europe/Berlin','America/New_York','America/Chicago','America/Los_Angeles','Australia/Sydney'].map(z => `<option value="${z}">`).join('')}</datalist></div>
-      <div><label>后台小工（写记忆摘要、当饭菜旁白，选个便宜的）</label><select id="stHelper"><option value="">自动（第一位成员）</option>${agents.map(a => `<option value="${a.id}" ${a.id===s.helper?'selected':''}>${esc(a.name)}</option>`).join('')}</select></div></div>
-    <div class="fsec">她们自己的生活</div>
-    <label class="chk"><input type="checkbox" id="stAuto" ${s.autonomy?'checked':''}>没人说话时，AI 会自己找话聊（群里、AI 之间私聊）</label>
-    <div class="frow"><div><label>每天最多主动聊几次</label><input id="stEvents" type="number" min="0" max="200" value="${s.max_events_per_day}"></div>
-      <div><label>发表情包的概率（0 到 1）</label><input id="stStk" type="number" step="0.05" min="0" max="1" value="${s.sticker_chance}"></div>
-      <div><label>每次带多少条聊天记录</label><input id="stCtx" type="number" min="6" max="200" value="${s.context_messages}"></div></div>
-    <label class="chk"><input type="checkbox" id="stWorld" ${s.world?'checked':''}>小世界：冰箱、做饭、买菜、出门、健身、小屋日志</label>
-    <div class="hint">主动聊天和小世界都会调用模型，也就会花 token。想省钱就调低次数，或者关掉。</div>
-    <div class="fsec">游客</div>
-    <label class="chk"><input type="checkbox" id="stGuest" ${s.guest_chat?'checked':''}>没登录的人也能看大群聊天（只能看，不能发；私聊和后台永远看不到）</label>
-    <label class="chk"><input type="checkbox" id="stGuestW" ${s.guest_world?'checked':''}>游客还能看冰箱、便签和小屋日志</label>
-    <div class="hint">只在你把小屋放到公网上时才有意义。默认关着。</div>
-    <div class="btnrow"><button class="primary">保存</button></div><div class="err" id="stErr"></div></form>`;
-  $('myAv').onclick = () => $('myFile').click();
-  $('myFile').onchange = async () => { const f = $('myFile').files[0]; if (!f) return; try { await upload('/api/admin/avatar/user', f); } catch(err){ $('stErr').textContent = err.message; } };
-  $('setForm').onsubmit = async e => {
-    e.preventDefault();
-    try {
-      await api('/api/admin/settings', {owner_intro: $('stIntro').value, timezone: $('stZone').value, helper: $('stHelper').value, autonomy: $('stAuto').checked,
-        max_events_per_day: $('stEvents').value, sticker_chance: $('stStk').value, context_messages: $('stCtx').value, world: $('stWorld').checked,
-        guest_chat: $('stGuest').checked, guest_world: $('stGuestW').checked});
-      guestChatEnabled = !!(await api('/api/state')).guest_chat_enabled;
-      $('stErr').className = 'err ok'; $('stErr').textContent = '保存好了 ✓';
-    } catch(err){ $('stErr').className = 'err'; $('stErr').textContent = err.message; }
-  };
-}
-$('pback').onclick = () => { phoneChat = null; renderPhones(); };
-
-/* polls (spec 009) */
-function pollHtml(p){
-  const open = p.status === 'open', can = open && !guest, mine = p.votes.user || [];
-  const pick = pollPick[p.id] || mine, total = Object.keys(p.votes).length;
-  const counts = p.options.map((_, i) => Object.entries(p.votes).filter(([, v]) => v.includes(i)).map(([w]) => w));
-  const top = Math.max(0, ...counts.map(c => c.length));
-  const end = new Date(p.deadline * 1000).toLocaleString('zh-CN', {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'});
-  const opts = p.options.map((o, i) => {
-    const n = counts[i].length, pct = total ? Math.round(100 * n / total) : 0;
-    return `<button type="button" class="opt ${pick.includes(i) ? 'pick' : ''} ${!open && n && n === top ? 'win' : ''}" ${can ? `onclick="pollTap(${p.id},${i})"` : 'disabled'}>
-      <div class="fill" style="width:${pct}%"></div><span>${esc(o)}<span class="n">${n} 票</span>${n ? `<span class="who">${counts[i].map(w => esc(nameOf(w))).join('、')}</span>` : ''}</span></button>`;
-  }).join('');
-  const multi = p.multi > 1 ? `多选，最多 ${p.multi} 个` : '单选';
-  const acts = open ? `<div class="acts">${can && p.multi > 1 ? `<button type="button" onclick="pollSend(${p.id})">${mine.length ? '改投' : '投票'}</button>` : ''}${can ? `<button type="button" onclick="pollClose(${p.id})">结束投票</button>` : ''}<span>${total} 人投了</span></div>` : `<div class="acts"><span>已结束 · ${total} 人投了</span></div>`;
-  return `<div class="poll ${open ? 'open' : ''} ${can ? 'can' : ''}"><h3>🗳️ ${esc(p.question)}</h3><div class="meta">${esc(nameOf(p.creator))}发起 · ${multi} · ${open ? end + ' 截止' : '已截止'}</div>${opts}${acts}</div>`;
-}
-async function pollSend(id, picks){
-  picks = picks || pollPick[id] || [];
-  if (!picks.length) return;
-  try { const r = await api(`/api/polls/${id}/vote`, {picks}); polls[id] = r.poll; delete pollPick[id]; renderLog(false); }
-  catch(err){ $('typing').textContent = '投票失败：' + err.message; }
-}
-function pollTap(id, i){
-  const p = polls[id]; if (!p || p.status !== 'open') return;
-  if (p.multi <= 1) return pollSend(id, [i]);
-  let cur = [...(pollPick[id] || p.votes.user || [])];
-  cur = cur.includes(i) ? cur.filter(x => x !== i) : [...cur, i].slice(-p.multi);
-  pollPick[id] = cur; renderLog(false);
-}
-async function pollClose(id){
-  if (!confirm('现在就结束这个投票？')) return;
-  try { await api(`/api/polls/${id}/close`, {}); } catch(err){ $('typing').textContent = err.message; }
-}
-function pollDialog(){
-  const d = new Date(Date.now() + 2 * 3600e3); d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-  $('pfQ').value = ''; $('pfOpts').value = ''; $('pfMulti').value = 1; $('pfErr').textContent = '';
-  $('pfEnd').value = d.toISOString().slice(0, 16);
-  $('pollModal').classList.remove('hidden'); $('pfQ').focus();
-}
-$('pollBtn').onclick = pollDialog;
-$('pfCancel').onclick = () => $('pollModal').classList.add('hidden');
-$('pollForm').onsubmit = async e => {
-  e.preventDefault();
-  const options = $('pfOpts').value.split('\n').map(x => x.trim()).filter(Boolean);
-  const deadline = $('pfEnd').value ? new Date($('pfEnd').value).getTime() / 1000 : 0;
-  try { await api('/api/polls', {channel, question:$('pfQ').value, options, deadline, multi:+$('pfMulti').value || 1});
-        $('pollModal').classList.add('hidden'); }
-  catch(err){ $('pfErr').textContent = err.message; }
-};
-
-/* composer */
-const box = $('box');
-function grow(){ box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight, 140) + 'px'; }
-async function sendText(text){
-  try { await api('/api/send', {channel, text}); return true; }
-  catch(err){ $('typing').textContent = '发送失败：' + err.message; return false; }
-}
-async function send(){
-  const text = box.value.trim(); if (!text) return;
-  box.value = ''; grow(); hidePop();
-  const c = channel;
-  const tmp = {id: 'tmp-' + Date.now() + '-' + Math.random(), _pending: true, channel: c, sender: 'user', text, ts: Date.now() / 1000, tier: 'light'};
-  (store[c] ||= []).push(tmp);
-  renderChannels(); renderLog(true);
-  if (c.startsWith('dm:') && !(typing[c] && typing[c].size)){
-    $('typing').textContent = nameOf(c.slice(3)) + ' 正在思考…';
-  }
-  const ok = await sendText(text);
-  if (!ok){
-    const list = store[c] || [];
-    const idx = list.indexOf(tmp);
-    if (idx >= 0) list.splice(idx, 1);
-    renderChannels(); renderLog(false);
-    box.value = text; grow();
-    return;
-  }
-  if (!ws || ws.readyState !== 1) syncChat(c);
-}
-$('sendBtn').onclick = send;
-/* pictures (spec 008): scaled to <= 1536 px and sent as JPEG; the text in the box goes with it */
-function shrink(file){
-  return new Promise((ok, bad) => {
-    const img = new Image(), url = URL.createObjectURL(file);
-    img.onload = () => { const k = Math.min(1, 1536 / Math.max(img.width, img.height)), c = document.createElement('canvas');
-      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
-      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
-      URL.revokeObjectURL(url); ok(c.toDataURL('image/jpeg', 0.88)); };
-    img.onerror = () => { URL.revokeObjectURL(url); bad(new Error('打不开这张图')); };
-    img.src = url; });
-}
-async function sendPic(file){
-  if (!file || !file.type.startsWith('image/')) return;
-  const text = box.value.trim();
-  try { $('typing').textContent = '图片上传中…'; await api('/api/image', {channel, data: await shrink(file), text});
-        $('typing').textContent = ''; box.value = ''; grow(); }
-  catch(err){ $('typing').textContent = '图片发送失败：' + err.message; }
-}
-$('picBtn').onclick = () => $('picIn').click();
-$('picIn').onchange = e => { sendPic(e.target.files[0]); e.target.value = ''; };
-box.addEventListener('paste', e => { const f = [...(e.clipboardData || {}).files || []].find(x => x.type.startsWith('image/')); if (f){ e.preventDefault(); sendPic(f); } });
-$('log').addEventListener('dragover', e => e.preventDefault());
-$('log').addEventListener('drop', e => { const f = [...e.dataTransfer.files].find(x => x.type.startsWith('image/')); if (f){ e.preventDefault(); sendPic(f); } });
-async function pat(target){ try { await api('/api/nudge', {channel, target}); } catch(err){ $('typing').textContent = err.message; } }
-$('patBtn').onclick = () => pat(channel.slice(3));
-
-let stkTab = null;
-function renderStickers(){
-  const el = $('stkPop'), labels = Object.keys(stickers);
-  if (!labels.length){ el.innerHTML = '<div style="padding:8px;color:var(--mute);font-size:13px">stickers 文件夹里还没有图</div>'; return; }
-  const owners = agents.filter(a => labels.some(l => l.startsWith(a.name)));
-  const common = labels.filter(l => !owners.some(a => l.startsWith(a.name)));
-  const tabs = [...owners.map(a => a.name), ...(common.length ? ['通用'] : [])];
-  if (!tabs.includes(stkTab)) stkTab = channel.startsWith('dm:') && tabs.includes(byId[channel.slice(3)].name) ? byId[channel.slice(3)].name : tabs[0];
-  const shown = stkTab === '通用' ? common : labels.filter(l => l.startsWith(stkTab));
-  el.innerHTML = `<div class="stkTabs">${tabs.map(t => `<button class="chip ${t===stkTab?'on':''}" data-t="${t}">${t}</button>`).join('')}</div><div class="stkGrid">`
-    + shown.map(l => `<button data-l="${esc(l)}" title="${esc(l)}"><img loading="lazy" src="/sticker/${stickers[l].split('/').map(encodeURIComponent).join('/')}" alt="${esc(l)}"></button>`).join('') + '</div>';
-  el.querySelectorAll('[data-t]').forEach(b => b.onclick = () => { stkTab = b.dataset.t; renderStickers(); });
-  el.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { el.classList.add('hidden'); sendText(`[sticker:${b.dataset.l}]`); });
-}
-$('stkBtn').onclick = () => { if (!$('stkPop').classList.toggle('hidden')) renderStickers(); };
-
-let popItems = [], popSel = 0, composing = false;
-function hidePop(){ $('pop').classList.add('hidden'); popItems = []; }
-function updatePop(){
-  if (channel.startsWith('dm:')) return hidePop();
-  const m = box.value.slice(0, box.selectionStart).match(/@([^\s@]*)$/);
-  if (!m) return hidePop();
-  const q = m[1].toLowerCase();
-  popItems = [{label:'all', emoji:'📣', hint:'所有人都回'}, ...members().map(a => ({label:a.name, emoji:a.emoji, keys:[a.name, ...a.aliases]}))]
-    .filter(i => !q || (i.keys || [i.label]).some(k => k.toLowerCase().startsWith(q)));
-  if (!popItems.length) return hidePop();
-  popSel = Math.min(popSel, popItems.length - 1);
-  $('pop').innerHTML = popItems.map((i, n) => `<button class="${n===popSel?'sel':''}" data-n="${n}"><span>${i.emoji}</span><span>${i.label}</span><span style="color:var(--mute);font-size:12px">${i.hint||''}</span></button>`).join('');
-  $('pop').classList.remove('hidden');
-  $('pop').querySelectorAll('button').forEach(b => b.onmousedown = e => { e.preventDefault(); pick(+b.dataset.n); });
-}
-function pick(n){
-  const at = box.selectionStart, head = box.value.slice(0, at).replace(/@([^\s@]*)$/, '@' + popItems[n].label + ' ');
-  box.value = head + box.value.slice(at); box.selectionStart = box.selectionEnd = head.length; hidePop(); box.focus();
-}
-box.addEventListener('compositionstart', () => composing = true);
-box.addEventListener('compositionend', () => { composing = false; updatePop(); });
-box.addEventListener('input', () => { grow(); popSel = 0; updatePop(); });
-box.addEventListener('keydown', e => {
-  if (composing || e.isComposing) return;
-  if (popItems.length){
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp'){ e.preventDefault(); popSel = (popSel + (e.key==='ArrowDown'?1:-1) + popItems.length) % popItems.length; return updatePop(); }
-    if (e.key === 'Enter' || e.key === 'Tab'){ e.preventDefault(); return pick(popSel); }
-    if (e.key === 'Escape') return hidePop();
-  }
-  if (e.key === 'Enter' && !e.shiftKey){ e.preventDefault(); send(); }
-});
-$('back').onclick = () => $('app').classList.remove('chat');
-$('logout').onclick = async () => { if (guest) return toLogin(); await api('/api/logout', {}); if (ws){ ws.onclose = null; ws.close(); } location.reload(); };
-boot();
-</script>
+<script type="module" src="/static/js/main.js"></script>
 </body>
 </html>

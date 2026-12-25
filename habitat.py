@@ -598,3 +598,115 @@ def format_wiki_for_prompt(result: dict) -> str:
         )
     reason = str(result.get("error") or "没有找到相关词条")
     return f"（查维基「{query}」没有查到结果：{reason}。可以直说没查到，不要再写 [查维基]。）"
+
+
+# ---------------------------------------------------------------- safe file preview & backup zip
+ALLOWED_COMMONS_SUBS = ("board", "shared", "projects")
+
+
+def _read_safe_text_file(base_dir: Path, rel_path: str, max_bytes: int = 65536) -> dict:
+    raw_rel = str(rel_path or "").replace("\\", "/").strip()
+    if not raw_rel or "\x00" in raw_rel or raw_rel.startswith("/"):
+        raise ValueError("非法文件路径")
+    parts = [p for p in raw_rel.split("/") if p]
+    if not parts or any(p in (".", "..") or p in IGNORED_WORKSPACE_NAMES for p in parts):
+        raise ValueError("非法文件路径")
+    base_resolved = base_dir.resolve()
+    target = (base_dir / Path(*parts)).resolve()
+    try:
+        if not target.is_relative_to(base_resolved):
+            raise ValueError("路径越界")
+    except ValueError:
+        raise ValueError("路径越界")
+    if not target.is_file():
+        raise FileNotFoundError("文件不存在")
+    st = target.stat()
+    with target.open("rb") as fh:
+        sample = fh.read(max_bytes + 1)
+    rel_posix = target.relative_to(base_resolved).as_posix()
+    if b"\x00" in sample[:4096]:
+        return {"path": rel_posix, "size": st.st_size, "binary": True, "truncated": False, "content": ""}
+    truncated = len(sample) > max_bytes
+    chunk = sample[:max_bytes]
+    return {
+        "path": rel_posix,
+        "size": st.st_size,
+        "binary": False,
+        "truncated": truncated,
+        "content": chunk.decode("utf-8", errors="replace"),
+    }
+
+
+def read_workspace_file(aid: str, rel_path: str, data_dir: Path, max_bytes: int = 65536) -> dict:
+    return _read_safe_text_file(workspace_dir(aid, data_dir), rel_path, max_bytes=max_bytes)
+
+
+def read_commons_file(sub: str, rel_path: str, data_dir: Path, max_bytes: int = 65536) -> dict:
+    clean_sub = str(sub or "").strip().lower()
+    if clean_sub not in ALLOWED_COMMONS_SUBS:
+        raise ValueError("公共空间分区不合法")
+    return _read_safe_text_file(ensure_commons(data_dir) / clean_sub, rel_path, max_bytes=max_bytes)
+
+
+def build_backup_zip(data_dir: Path, root_dir: Path, config_path: Path, db_path: Path) -> bytes:
+    """Create a portable ZIP backup of memories/DB/config/personas while strictly excluding .env secrets."""
+    import io
+    import sqlite3
+    import tempfile
+    import zipfile
+
+    buf = io.BytesIO()
+    data_dir = Path(data_dir)
+    root_dir = Path(root_dir)
+    config_path = Path(config_path)
+    db_path = Path(db_path)
+
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        db_name = db_path.name or "chat.db"
+        if db_path.is_file():
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+                snap_path = Path(tmp_dir) / db_name
+                src = sqlite3.connect(str(db_path), timeout=10)
+                dst = sqlite3.connect(str(snap_path))
+                try:
+                    src.backup(dst)
+                finally:
+                    dst.close()
+                    src.close()
+                zf.write(snap_path, arcname=f"data/{db_name}")
+
+        if data_dir.is_dir():
+            db_resolved = db_path.resolve() if db_path.exists() else None
+            for root, dirs, files in os.walk(data_dir):
+                dirs[:] = sorted(d for d in dirs if d not in (".git", "__pycache__", ".pytest_cache"))
+                for name in sorted(files):
+                    low = name.lower()
+                    if low == ".env" or low.startswith(".env."):
+                        continue
+                    if low.endswith((".db-wal", ".db-shm", ".tmp")):
+                        continue
+                    full = Path(root) / name
+                    if db_resolved is not None:
+                        try:
+                            if full.resolve() == db_resolved:
+                                continue
+                        except OSError:
+                            continue
+                    if full.name == db_name and full.parent.resolve() == data_dir.resolve():
+                        continue
+                    rel = full.relative_to(data_dir).as_posix()
+                    try:
+                        zf.write(full, arcname=f"data/{rel}")
+                    except OSError:
+                        continue
+
+        if config_path.is_file():
+            zf.write(config_path, arcname="config.json")
+
+        personas_dir = root_dir / "personas"
+        if personas_dir.is_dir():
+            for p in sorted(personas_dir.glob("*.md")):
+                if p.is_file():
+                    zf.write(p, arcname=f"personas/{p.name}")
+
+    return buf.getvalue()

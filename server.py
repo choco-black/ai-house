@@ -5190,6 +5190,45 @@ async def admin_resident_info(aid: str, request: Request):
     }
 
 
+@app.get("/api/admin/resident/{aid}/file")
+async def admin_resident_file(aid: str, request: Request, path: str = ""):
+    require_user(request)
+    if aid not in AGENTS:
+        raise HTTPException(404, "没有这个成员")
+    try:
+        return habitat.read_workspace_file(aid, path, DATA_DIR)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.get("/api/admin/commons/file")
+async def admin_commons_file(request: Request, sub: str = "", path: str = ""):
+    require_user(request)
+    try:
+        return habitat.read_commons_file(sub, path, DATA_DIR)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.get("/api/admin/backup")
+async def admin_backup(request: Request):
+    require_user(request)
+    blob = await asyncio.to_thread(habitat.build_backup_zip, DATA_DIR, ROOT, CONFIG_PATH, DATA_DIR / "chat.db")
+    stamp = house_now().strftime("%Y%m%d-%H%M")
+    return Response(
+        content=blob,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="ai-house-backup-{stamp}.zip"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @app.get("/api/admin/wiki")
 async def admin_wiki(request: Request, q: str = "", lang: str = ""):
     require_user(request)
