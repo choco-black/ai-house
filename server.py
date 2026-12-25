@@ -1986,6 +1986,11 @@ def _merge_route_onto_agent(agent, route_dict, *, isolate_fallbacks=False):
         if k in ROUTE_META_KEYS:
             continue
         merged[k] = v
+    if route_dict.get("model"):
+        if "light" not in route_dict:
+            merged["light"] = route_dict["model"]
+        if "strong" not in route_dict:
+            merged["strong"] = route_dict["model"]
     if isolate_fallbacks:
         merged["preferred_routes"] = list(route_dict.get("preferred_routes", []))
         merged["fallbacks"] = list(route_dict.get("fallbacks", []))
