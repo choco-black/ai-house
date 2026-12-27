@@ -224,6 +224,8 @@ function routeDialog(r) {
         <div><label>timeout (秒)</label><input id="rfTimeout" type="number" min="10" max="900" value="${r.timeout ?? ''}"></div>
       </div>
       <label>说明</label><input id="rfDesc" value="${esc(r.description || '')}">
+      <label>Session 请求头（可选，如 CommandCode-Session-Id / x-session-id）</label><input id="rfSessHdr" value="${esc(r.session_header || '')}" placeholder="如 CommandCode-Session-Id">
+      <label>自定义请求头 JSON（可选，支持 {session_id} / {agent} / {channel} / {day}）</label><textarea id="rfExtraHdrs" rows="3" spellcheck="false" style="font-family:var(--mono);font-size:12px" placeholder='{"X-Custom": "value"}'>${esc(r.extra_headers && Object.keys(r.extra_headers).length ? JSON.stringify(r.extra_headers, null, 2) : '')}</textarea>
     </details>
     <div class="btnrow">
       <button type="submit" class="primary">保存线路</button>
@@ -267,6 +269,8 @@ function routeDialog(r) {
         temperature: $('rfTemp').value,
         timeout: $('rfTimeout').value,
         description: $('rfDesc').value.trim(),
+        session_header: $('rfSessHdr').value.trim(),
+        extra_headers: $('rfExtraHdrs').value.trim(),
       });
       $('routeModal').classList.add('hidden');
       loadRoutes();

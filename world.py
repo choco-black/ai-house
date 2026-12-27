@@ -136,6 +136,14 @@ def enabled():
     return S.CFG.get("world", {}).get("enabled", True)
 
 
+def can_talk_id(aid):
+    return aid in S.AGENTS and S.can_talk(S.AGENTS[aid])
+
+
+def life_active(aid):
+    return aid in S.AGENTS and (not S.CFG.get("world", {}).get("skip_unready_life", False) or S.can_talk(S.AGENTS[aid]))
+
+
 def names(ids):
     return "、".join(S.AGENTS[i]["name"] for i in ids if i in S.AGENTS)
 
@@ -349,6 +357,8 @@ def tick_energy():
     hours = min((now - _energy_at[0]) / 3600, 0.5) if _energy_at[0] else 0
     _energy_at[0] = now
     for aid in S.AGENTS:
+        if not life_active(aid):
+            continue
         e, st = energy.get(aid, 70.0), S.house.get(aid, {}).get("status")
         e += hours * (12 if st == "sleeping" else {"working": -6, "gaming": -5, "shopping": -6, "outing": -6, "exercising": -12,
                                                      "unwell": 0}.get(st, -4))
@@ -734,7 +744,7 @@ async def maybe_impulse():
             or random.random() > cfg.get("impulse_chance", 0.25):
         return
     day = S.house_now().strftime("%Y-%m-%d")
-    free = [a for a in at_home() if int(S.kv_get(f"impulse:{a}:{day}") or 0) < impulse_quota(a, day)
+    free = [a for a in at_home() if can_talk_id(a) and int(S.kv_get(f"impulse:{a}:{day}") or 0) < impulse_quota(a, day)
             and not (a in S.locks and S.locks[a].locked())]
     if not free:
         return
@@ -1450,12 +1460,14 @@ async def outing_tick():
         if now < o["until"]:
             if o.get("post") and now >= o["post_at"]:
                 o["post"] = False
-                p = random.choice(people)
-                story = o.get("story", {}).get("post") or "（自己想一件现场的小事）"
-                others = [x for x in people if x != p]
-                later(S.start_talk("group", p, f"（你{'和' + names(others) if others else '一个人'}正在外面{label}。刚才：{story}。"
-                                               "想在群里发一句现场的话就发，可以@在家的人，不想就写 [不说话]。不要写 [出门]。）",
-                                   random.randint(0, 2)))
+                talk_people = [a for a in people if can_talk_id(a)]
+                if talk_people:
+                    p = random.choice(talk_people)
+                    story = o.get("story", {}).get("post") or "（自己想一件现场的小事）"
+                    others = [x for x in people if x != p]
+                    later(S.start_talk("group", p, f"（你{'和' + names(others) if others else '一个人'}正在外面{label}。刚才：{story}。"
+                                                   "想在群里发一句现场的话就发，可以@在家的人，不想就写 [不说话]。不要写 [出门]。）",
+                                       random.randint(0, 2)))
             keep.append(o)
             continue
         for p in people:
@@ -1486,8 +1498,9 @@ async def outing_tick():
         log("outing", people, text if text.endswith("。") else text + "。")
         if o.get("shop"):
             later(errand(people, o["shop"]))
-        if random.random() < ocfg().get("return_chat", 0.5):
-            later(S.start_talk("group", random.choice(people),
+        talk_people = [a for a in people if can_talk_id(a)]
+        if talk_people and random.random() < ocfg().get("return_chat", 0.5):
+            later(S.start_talk("group", random.choice(talk_people),
                                f"（你们刚{label}回来。{('路上：' + st['happened']) if st.get('happened') else ''}想说就随口说一句，不想说就写 [不说话]。）",
                                random.randint(0, 2)))
     if len(keep) != len(lst):
@@ -1806,7 +1819,7 @@ async def maybe_propose():
         return
     if not 10 <= h < 17 or S.kv_get("propose:" + day) or plans() or outings():
         return
-    awake = [a for a in at_home() if not unwell(a) and not (a in S.locks and S.locks[a].locked())]
+    awake = [a for a in at_home() if can_talk_id(a) and not unwell(a) and not (a in S.locks and S.locks[a].locked())]
     if len(awake) < 3 or random.random() > oc.get("propose_chance", 0.02):
         return
     S.kv_set("propose:" + day, time.time())
@@ -1859,7 +1872,7 @@ def workout(aid, text=""):
 def maybe_workout():
     """A workout from her habits gets one line in the log, in her own style."""
     for aid, st in S.house.items():
-        if st.get("status") != "exercising" or _worked.get(aid) == st.get("until") or aid not in S.AGENTS:
+        if not life_active(aid) or st.get("status") != "exercising" or _worked.get(aid) == st.get("until") or aid not in S.AGENTS:
             continue
         _worked[aid] = st.get("until")
         S.kv_set("worked_out:" + aid, time.time())
@@ -1950,8 +1963,9 @@ async def run_meal(meal, eaters, cook=None, hint=""):
         text += leftover_text(new + left_ids) + (f"。{names(hungry)}没吃饱" if hungry else "")
         log("meal", eaters, text + "。")
         await S.push_house(force=True)
-        if random.random() < S.CFG.get("world", {}).get("meal_chat", 0.45):
-            await S.start_talk("group", random.choice(eaters),
+        talk_eaters = [a for a in eaters if can_talk_id(a)]
+        if talk_eaters and random.random() < S.CFG.get("world", {}).get("meal_chat", 0.45):
+            await S.start_talk("group", random.choice(talk_eaters),
                                f"（你们刚在餐桌吃{meal}：{text}。想说就随口说一句，不想说就写 [不说话]。）", random.randint(0, 2))
         return
     # cooking takes time: the cooks are busy and their pots and appliances are taken until it is done
@@ -1972,7 +1986,7 @@ async def run_meal(meal, eaters, cook=None, hint=""):
         S.chat_until[aid] = 0
     log("meal", cooks, f"{meal}：{names(cooks)}进了厨房，用{'、'.join(tools)}做{'、'.join(dish_names)}，大概要 {minutes} 分钟。")
     await S.push_house(force=True)
-    onlookers = [a for a in at_home() if a not in cooks]
+    onlookers = [a for a in at_home() if a not in cooks and can_talk_id(a)]
     if onlookers and random.random() < S.CFG.get("world", {}).get("kitchen_chat", 0.3):
         await S.start_talk("group", random.choice(onlookers),
                            f"（{names(cooks)}正在厨房做饭，占着{'、'.join(tools)}。你闻到味道了，或者正好想用厨房。想问就问一句做的什么、还要多久，"
@@ -2030,15 +2044,16 @@ async def finish_cooking():
     note = "" if ruined else c.get("note", "")
     log("meal", eaters, text + ("。" + note if note else "。"))
     await S.push_house(force=True)
-    if ruined and S.CFG.get("world", {}).get("mishap_talk", True):
+    if ruined and S.CFG.get("world", {}).get("mishap_talk", True) and can_talk_id(cooks[0]):
         # what happens to the ruined dish is the cook's own call
         n = ruined[0]["name"]
         return await S.start_talk(
             "group", cooks[0],
             f"（你刚才做的{n}{ruined[0]['flaw']}，还摆在桌上，一桌人都看着。怎么办你自己定：硬着头皮吃掉（[吃 {n}]）、求谁帮你吃、"
             f"倒掉重做（[倒掉 {n} 为什么]，再 [做饭 …]）、干脆点外卖都行。可以说话，也可以用这些动作。）", random.randint(2, 4), eager=0.7)
-    if random.random() < S.CFG.get("world", {}).get("meal_chat", 0.45):
-        await S.start_talk("group", random.choice(eaters),
+    talk_eaters = [a for a in eaters if can_talk_id(a)]
+    if talk_eaters and random.random() < S.CFG.get("world", {}).get("meal_chat", 0.45):
+        await S.start_talk("group", random.choice(talk_eaters),
                            f"（你们刚在餐桌吃{meal}：{text}。想说就随口说一句这顿饭的事，不想说就写 [不说话]。）", random.randint(0, 2))
 
 
@@ -2062,11 +2077,11 @@ async def maybe_meal():
         if h < end - 0.4 and random.random() > 0.06:  # starts at a different minute every day
             continue
         S.kv_set(key, "1")
-        eaters = [a for a in S.AGENTS if not S.asleep(a) and S.away.get(a, 0) < time.time() and not unwell(a)]
+        eaters = [a for a in S.AGENTS if life_active(a) and not S.asleep(a) and S.away.get(a, 0) < time.time() and not unwell(a)]
         if not eaters:
             log("meal", [], f"{meal}：没人起来吃。")
             continue
-        late = [a for a in S.AGENTS if a not in eaters]
+        late = [a for a in S.AGENTS if life_active(a) and a not in eaters]
         for o in outings():
             out = [a for a in o["people"] if a in late]
             if out:
@@ -2092,7 +2107,7 @@ def meal_slot():
 
 
 def at_home():
-    return [a for a in S.AGENTS if not S.asleep(a) and S.away.get(a, 0) < time.time()]
+    return [a for a in S.AGENTS if life_active(a) and not S.asleep(a) and S.away.get(a, 0) < time.time()]
 
 
 _waited = set()
@@ -2203,8 +2218,9 @@ async def maybe_shopping():
             log("shop", state["shoppers"], f"{names(state['shoppers'])}买菜回来了：{got}。")
             resolve_by_shopping(state["shoppers"], [b["item"] for b in state["bought"]])
             await S.push_house(force=True)
-            if random.random() < 0.5:
-                asyncio.create_task(guard(S.start_talk("group", random.choice(state["shoppers"]),
+            talk_shoppers = [a for a in state["shoppers"] if can_talk_id(a)]
+            if talk_shoppers and random.random() < 0.5:
+                asyncio.create_task(guard(S.start_talk("group", random.choice(talk_shoppers),
                                                        f"（你刚买菜回来，买了：{got}。想说就随口说一句，不想说就写 [不说话]。）", random.randint(0, 2))))
         return
     if state.get("phase") == "talk":
@@ -2236,11 +2252,12 @@ async def maybe_shopping():
         return S.kv_set("world_born", ts)
     low = len(pantry()) < S.CFG.get("world", {}).get("shop_when_items_below", 5)
     due = ts - last > S.CFG.get("world", {}).get("shop_every_days", 3) * 86400
-    awake = [a for a in S.AGENTS if not S.asleep(a)]
-    if (low or due) and 10 <= now.hour < 19 and len(awake) >= 2:
+    awake = [a for a in S.AGENTS if life_active(a) and not S.asleep(a)]
+    talk_awake = [a for a in awake if can_talk_id(a)]
+    if (low or due) and 10 <= now.hour < 19 and len(awake) >= 2 and talk_awake:
         S.kv_set("shop_state", json.dumps({"phase": "talk", "since": ts}))
         asyncio.create_task(guard(S.start_talk(
-            "group", random.choice(awake),
+            "group", random.choice(talk_awake),
             f"（家里吃的不多了，只剩：{pantry_text()}。你在群里起个头，商量谁去买菜、买点什么；可以自己去，也可以拉人、推给别人。）",
             random.randint(3, 5), eager=0.85)))
 
@@ -2251,7 +2268,7 @@ def maybe_snack():
     h, night = now.hour + now.minute / 60, (now - timedelta(hours=12)).strftime("%Y-%m-%d")
     for aid, (start, end, chance, item, qty, text) in S.CFG.get("world", {}).get("snacks", SNACKS).items():
         key = f"snack:{aid}:{night}"
-        if aid not in S.AGENTS or not S.in_span(h, start, end) or S.kv_get(key):
+        if aid not in S.AGENTS or not life_active(aid) or not S.in_span(h, start, end) or S.kv_get(key):
             continue
         S.kv_set(key, "1")  # one roll per night
         found = stock_item(item)
@@ -2279,7 +2296,7 @@ def maybe_game():
     """One line per change: a new download, a co-op invite, a switch of game; at most one line per AI in two hours.
     They mostly keep playing what they played last time."""
     for aid, st in S.house.items():
-        if st.get("status") != "gaming" or _gaming.get(aid) == st.get("until"):
+        if not life_active(aid) or st.get("status") != "gaming" or _gaming.get(aid) == st.get("until"):
             continue
         _gaming[aid] = st.get("until")
         mine = json.loads(S.kv_get("games:" + aid) or "null") or list(S.AGENTS[aid].get("games") or GAMES.get(aid, ["俄罗斯方块", "星露谷物语"]))
@@ -2319,7 +2336,7 @@ async def maybe_browse():
     day = now.strftime("%Y-%m-%d")
     for aid in random.sample(list(S.AGENTS), len(S.AGENTS)):
         a = S.AGENTS[aid]
-        if a["provider"] not in S.WEB_PROVIDERS + ("mock",) or S.asleep(aid) or S.away.get(aid, 0) > ts:
+        if not can_talk_id(aid) or a["provider"] not in S.WEB_PROVIDERS + ("mock",) or S.asleep(aid) or S.away.get(aid, 0) > ts:
             continue
         key = f"browse:{aid}:{day}"
         if int(S.kv_get(key) or 0) >= a.get("browse_per_day", cfg.get("browse_per_day", 1)) or random.random() > cfg.get("browse_chance", 0.015):

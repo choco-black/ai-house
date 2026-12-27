@@ -167,6 +167,38 @@ UPLOAD_DIR = DATA_DIR / "uploads"
 IMAGE_RX = re.compile(r"\[图片:([0-9a-f]{64})\]")
 IMAGE_MAX_BYTES = 4 * 1024 * 1024  # the page sends a JPEG it already scaled to <= 1536 px
 CURRENT_IMAGE = contextvars.ContextVar("current_image", default=None)  # Path of the picture this turn may see
+CURRENT_CHANNEL = contextvars.ContextVar("current_channel", default="default")  # Stable channel key for session headers
+
+
+def _ascii_slug(raw, fallback="default"):
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", str(raw or "").strip()).strip("-")
+    return slug[:64] or fallback
+
+
+def build_extra_headers(route):
+    """Build custom/session HTTP headers for API routes (e.g. CommandCode-Session-Id)."""
+    day = house_now().strftime("%Y%m%d")
+    route_id = route.get("_route_id") or route.get("id") or route.get("provider") or "api"
+    channel = CURRENT_CHANNEL.get() or "default"
+    sid = f"aihouse-{_ascii_slug(route_id, 'api')}-{_ascii_slug(channel, 'default')}-{day}"[:128]
+    out = {}
+    sess_hdr = str(route.get("session_header") or "").strip()
+    if sess_hdr and re.fullmatch(r"[A-Za-z0-9-]+", sess_hdr):
+        out[sess_hdr] = sid
+    raw_extra = route.get("extra_headers") if isinstance(route.get("extra_headers"), dict) else route.get("headers")
+    if isinstance(raw_extra, dict):
+        ctx = {"session_id": sid, "agent": str(route.get("id") or ""), "channel": channel, "day": day}
+        for k, v in raw_extra.items():
+            key = str(k or "").strip()
+            if not key or not re.fullmatch(r"[A-Za-z0-9-]+", key) or key.lower() in ("host", "content-length"):
+                continue
+            val = str(v if v is not None else "")
+            for ph, rep in ctx.items():
+                val = val.replace("{" + ph + "}", rep)
+            val = val.replace("\r", "").replace("\n", "").strip()
+            if val:
+                out[key] = val
+    return out
 
 
 def image_path(sha):
@@ -866,20 +898,22 @@ async def jev_judgment(text):
 async def plan_round(text, members=None):
     """Who answers a message from the user in a group, and with which tier."""
     members = members or list(AGENTS)
+    ready = [a for a in members if a in AGENTS and can_talk(AGENTS[a])]
     force_hard = text.startswith("/认真")
     hard, interest = await jev_judgment(text) or heuristic_judgment(text)
     tier = "strong" if (hard or force_hard) else "light"
     if any(t in text.lower() for t in ALL_TAGS):
-        order = list(members)
+        order = list(ready) if ready else list(members)
         random.shuffle(order)  # fast routes first, so the slow CLIs show up late instead of blocking
         order.sort(key=lambda aid: SPEED.get(resolve_slot_agent(AGENTS[aid], "chat").get("provider", "api"), 2))
         return order, tier
     must = [m for m in mentioned(text) if m in members]
     now = time.time()
     scores = {}
-    pool = [a for a in members if a not in must and not asleep(a, now)]  # sleepers never chime in unasked
+    base = ready if ready else members
+    pool = [a for a in base if a not in must and not asleep(a, now)]  # sleepers never chime in unasked
     if not pool and not must:
-        pool = list(members)  # everyone asleep: someone gets woken up
+        pool = list(base)  # everyone asleep: someone gets woken up
     for aid in pool:
         quiet = min((now - last_spoke.get(aid, 0)) / 1800, 1.0)
         scores[aid] = interest[aid] + 0.2 * quiet + 0.3 * random.random()
@@ -1253,6 +1287,7 @@ async def gen_api(route, model, prompt, tier, topic):
         body.update(route["extra_body"])
     url = route["base_url"].rstrip("/") + "/chat/completions"
     headers = {"Authorization": f"Bearer {key}"} if key else {}
+    headers.update(build_extra_headers(route))
     async with httpx.AsyncClient(timeout=route.get("timeout", 150)) as client:
         r = await client.post(url, headers=headers, json=body)
         if r.status_code in (400, 422) and "thinking" in body and "thinking" in r.text:
@@ -1320,7 +1355,7 @@ async def gen_anthropic_api(route, model, prompt, tier, topic):
                           "max_uses": int(route.get("web_max_uses", 3))}]
     async with httpx.AsyncClient(timeout=route.get("timeout", 150)) as client:
         r = await client.post(base + "/v1/messages", json=body,
-                              headers={"x-api-key": key, "anthropic-version": "2023-06-01"})
+                              headers={"x-api-key": key, "anthropic-version": "2023-06-01", **build_extra_headers(route)})
     if r.status_code >= 400:
         raise RuntimeError(f"HTTP {r.status_code} {r.text[:160]}")
     data = r.json()
@@ -1347,7 +1382,8 @@ def find(name):
     exe = shutil.which(name)
     if exe:
         return exe
-    dirs = [Path.home() / f".{name}" / "bin", Path(os.environ.get("APPDATA", "")) / "npm",
+    dirs = [Path.home() / ".local" / "bin", Path.home() / ".opencode" / "bin", Path.home() / ".grok" / "bin",
+            Path("/usr/local/bin"), Path.home() / f".{name}" / "bin", Path(os.environ.get("APPDATA", "")) / "npm",
             Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links"]
     for d in dirs:
         for ext in (".cmd", ".exe", ".bat", ""):
@@ -1426,6 +1462,25 @@ def cli_timeout(route):
     return route.get("timeout", CFG.get("cli_timeout", 180))
 
 
+_cli_sem_state = {"loop": None, "limit": None, "sem": None}
+
+
+def cli_semaphore():
+    """House-wide CLI concurrency limiter (default 2 on 2G VPS), bound lazily to the active event loop."""
+    loop = asyncio.get_running_loop()
+    limit = max(1, int(CFG.get("habitat", {}).get("max_concurrent_cli", 2)))
+    if (_cli_sem_state["loop"] is not loop
+            or _cli_sem_state["limit"] != limit
+            or _cli_sem_state["sem"] is None):
+        _cli_sem_state.update(loop=loop, limit=limit, sem=asyncio.Semaphore(limit))
+    return _cli_sem_state["sem"]
+
+
+async def run_cli_async(*args, **kwargs):
+    async with cli_semaphore():
+        return await asyncio.to_thread(run_cli, *args, **kwargs)
+
+
 CLAUDE_CHAT_SYSTEM = ("You are one of the residents of a shared house chat. The user message holds your persona, the house, "
                       "the conversation and how to answer; follow it and reply only with the message text it asks for.")
 
@@ -1476,13 +1531,13 @@ async def gen_claude_cli(route, model, prompt, tier, topic):
         if is_work:
             more.update({"workdir": workdir, "resident_id": resident_id})
         try:
-            return json.loads(await asyncio.to_thread(run_cli, build, cli_timeout(route), True, **more))
+            return json.loads(await run_cli_async(build, cli_timeout(route), True, **more))
         except RuntimeError as e:
             if is_work or "claude_lean" in _cli_off or "超过" in str(e) or not re.search(r"unknown option|system-prompt|strict-mcp", str(e), re.I):
                 raise
             _cli_off.add("claude_lean")  # this CLI build does not take the lean flags: go on without them
             print("[claude] lean flags rejected, continuing without them:", str(e)[:160])
-            return json.loads(await asyncio.to_thread(run_cli, build, cli_timeout(route), True, **more))
+            return json.loads(await run_cli_async(build, cli_timeout(route), True, **more))
 
     obj = await call()
     if obj.get("is_error"):
@@ -1529,7 +1584,7 @@ async def gen_codex_cli(route, model, prompt, tier, topic):
     cli_kwargs = {"omit_openai_key": True}
     if is_work:
         cli_kwargs.update({"workdir": workdir, "resident_id": resident_id})
-    text = await asyncio.to_thread(run_cli, build, cli_timeout(route), False, meta, **cli_kwargs)
+    text = await run_cli_async(build, cli_timeout(route), False, meta, **cli_kwargs)
     m = re.search(r"tokens used\D{0,12}([\d,]+)", meta.get("raw", ""), re.I)
     if m:  # codex prints one total; what the reply itself took is estimated and the rest counted as input
         total, out_est = int(m.group(1).replace(",", "")), rough_tokens(text)
@@ -1553,13 +1608,13 @@ async def gen_grok_cli(route, model, prompt, tier, topic):
                  "--output-format", "json"]
         return args, None, None
     try:
-        obj = json.loads(await asyncio.to_thread(run_cli, build, cli_timeout(route)))
+        obj = json.loads(await run_cli_async(build, cli_timeout(route)))
     except RuntimeError as e:
         if tier == "strong" or not route.get("light_effort") or "grok_effort" in _cli_off or "超过" in str(e):
             raise
         _cli_off.add("grok_effort")  # this CLI build does not take the low-effort flag: go on without it
         print("[grok] light_effort rejected, continuing without it:", str(e)[:160])
-        obj = json.loads(await asyncio.to_thread(run_cli, build, cli_timeout(route)))
+        obj = json.loads(await run_cli_async(build, cli_timeout(route)))
     find_usage(route, obj)
     for k in ("result", "response", "final", "content", "text", "message"):
         if isinstance(obj.get(k), str) and obj[k].strip():
@@ -1654,7 +1709,7 @@ async def gen_agy_cli(route, model, prompt, tier, topic):
             return args + ["--input-format", "stream-json", "--output-format", "stream-json"], line, None
         return args + ["--output-format", "json", "-p", prompt], None, None
     cli_kwargs = {"workdir": workdir, "resident_id": resident_id} if is_work else {}
-    out = await asyncio.to_thread(run_cli, build, cli_timeout(route) + 60, **cli_kwargs)
+    out = await run_cli_async(build, cli_timeout(route) + 60, **cli_kwargs)
     objs = []
     for chunk in ([out] if not stream else out.splitlines()):
         try:
@@ -1726,12 +1781,28 @@ def gemini_spend():
                       (start,)).fetchone()[0]
 
 
+DEFAULT_GEMINI_PRICES = {
+    "gemini-3.5-flash-lite": [{"from": "2026-01-01", "in": 0.30, "cached": 0.03, "out": 2.50}],
+    "gemini-3.8-flash": [
+        {"from": "2026-01-01", "in": 0.75, "cached": 0.075, "out": 3.75},
+        {"from": "2027-01-01", "in": 1.50, "cached": 0.15, "out": 7.50},
+    ],
+    "gemini-4-hydrogen": [{"from": "2026-01-01", "in": 1.50, "cached": 0.15, "out": 7.50}],
+    "gemini-4-carbon": [{"from": "2026-01-01", "in": 2.50, "cached": 0.25, "out": 15.0}],
+    "gemini-4-neon": [{"from": "2026-01-01", "in": 3.00, "cached": 0.30, "out": 18.0}],
+}
+
+
 def gemini_price(route, model):
-    """The price row in force today; a model without one is costed at the dearest listed rate."""
-    day, table = house_now().strftime("%Y-%m-%d"), route.get("prices") or {}
-    rows = [r for r in table.get(model, []) if r.get("from", "") <= day]
-    if rows:
-        return max(rows, key=lambda r: r.get("from", ""))
+    """The price row in force today; falls back to 2026 default rates, or $0 when free_tier is enabled."""
+    if route.get("free_tier"):
+        return {"in": 0.0, "cached": 0.0, "out": 0.0}
+    day = house_now().strftime("%Y-%m-%d")
+    table = route.get("prices") or {}
+    for src in (table, DEFAULT_GEMINI_PRICES):
+        rows = [r for r in src.get(model, []) if r.get("from", "") <= day]
+        if rows:
+            return max(rows, key=lambda r: r.get("from", ""))
     every = [r for rs in table.values() if isinstance(rs, list) for r in rs]
     return max(every, key=lambda r: r["out"]) if every else {"in": 4.0, "out": 20.0}
 
@@ -1827,7 +1898,7 @@ async def gen_gemini_api(route, model, prompt, tier, topic):
         body["tools"] = [{"google_search": {}}]
     try:
         async with httpx.AsyncClient(timeout=route.get("timeout", 150)) as client:
-            r = await client.post(GEMINI_URL.format(model), headers={"x-goog-api-key": key}, json=body)
+            r = await client.post(GEMINI_URL.format(model), headers={"x-goog-api-key": key, **build_extra_headers(route)}, json=body)
     except httpx.HTTPError as exc:
         if isinstance(exc, httpx.TimeoutException):
             # A timed-out request may have been billed.
@@ -1868,8 +1939,54 @@ async def gen_gemini_api(route, model, prompt, tier, topic):
     return text
 
 
+async def gen_opencode_cli(route, model, prompt, tier, topic):
+    """OpenCode CLI (`opencode run --standalone --archived --format json`)."""
+    is_work = route.get("_mode") == "work" and bool(route.get("_workdir"))
+    workdir = route.get("_workdir") if is_work else None
+    resident_id = route.get("_resident_id") if is_work else None
+
+    def build(_work):
+        args = ["opencode", "run", "--standalone", "--archived", "--format", "json"]
+        if model:
+            args += ["-m", model]
+        if is_work:
+            args.append("--auto")
+        if len(prompt) <= 16000:
+            return args + [prompt], None, None
+        return args, prompt, None
+
+    cli_kwargs = {"workdir": workdir, "resident_id": resident_id} if is_work else {}
+    out = await run_cli_async(build, cli_timeout(route), **cli_kwargs)
+    texts = []
+    for line in (out or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        find_usage(route, obj)
+        part = obj.get("part")
+        if obj.get("type") == "text" and isinstance(part, dict) and isinstance(part.get("text"), str):
+            texts.append(part["text"])
+        elif isinstance(obj.get("text"), str) and obj.get("type") in (None, "text", "message"):
+            texts.append(obj["text"])
+        elif obj.get("type") == "error":
+            err = obj.get("error")
+            raise RuntimeError(str(err or obj)[:240])
+    if texts:
+        return "".join(texts).strip()
+    if (out or "").strip() and not (out or "").lstrip().startswith("{"):
+        return out.strip()
+    raise RuntimeError("opencode 的输出里没找到回复：" + (out or "").strip()[-240:])
+
+
 PROVIDERS = {"mock": gen_mock, "api": gen_api, "anthropic_api": gen_anthropic_api, "gemini_api": gen_gemini_api,
-             "claude_cli": gen_claude_cli, "codex_cli": gen_codex_cli, "grok_cli": gen_grok_cli, "agy_cli": gen_agy_cli}
+             "claude_cli": gen_claude_cli, "codex_cli": gen_codex_cli, "grok_cli": gen_grok_cli,
+             "agy_cli": gen_agy_cli, "opencode_cli": gen_opencode_cli}
 SPEED = {"mock": 0, "api": 0, "anthropic_api": 0, "gemini_api": 0, "claude_cli": 1}  # everything else is slower
 
 
@@ -1883,9 +2000,10 @@ def model_list(route, tier):
     return v if isinstance(v, list) else [v]
 
 
-WEB_PROVIDERS = ("claude_cli", "codex_cli", "grok_cli", "agy_cli", "gemini_api")
-TOOL_PROVIDERS = ("claude_cli", "codex_cli", "agy_cli", "mock")
-CLI_BINARIES = {"claude_cli": "claude", "codex_cli": "codex", "grok_cli": "grok", "agy_cli": "agy"}
+WEB_PROVIDERS = ("claude_cli", "codex_cli", "grok_cli", "agy_cli", "opencode_cli", "gemini_api")
+TOOL_PROVIDERS = ("claude_cli", "codex_cli", "agy_cli", "opencode_cli", "mock")
+CLI_BINARIES = {"claude_cli": "claude", "codex_cli": "codex", "grok_cli": "grok",
+                "agy_cli": "agy", "opencode_cli": "opencode"}
 VALID_CAPABILITIES = ("text", "reasoning", "vision", "web", "tools")
 ROUTE_META_KEYS = {"id", "name", "description", "notes"}
 COGNITIVE_SLOTS = ("chat", "think", "impulse", "work", "diary", "vision", "web")
@@ -2342,7 +2460,7 @@ async def apply_actions(agent, channel, acts, hops):
                 continue
             ch = "ai:" + ":".join(sorted([aid, target]))
             await post_bubbles(ch, aid, split_bubbles(agent, ch, rest, "light"), "light", False)
-            if hops < 2:
+            if hops < 2 and can_talk(AGENTS[target]):
                 asyncio.create_task(run_round(ch, [target], "light", rest, hops + 1, random.randint(0, 2)))
         elif kind == "群" and rest and sent < 2:
             want = arg.strip("「」《》 ")
@@ -2352,7 +2470,7 @@ async def apply_actions(agent, channel, acts, hops):
                 continue
             sent += 1
             await post_bubbles(ch, aid, split_bubbles(agent, ch, rest, "light"), "light", visible(ch))
-            pool = [m for m in channel_info(ch)["members"] if m != aid and not asleep(m)]
+            pool = [m for m in channel_info(ch)["members"] if m != aid and not asleep(m) and can_talk(AGENTS[m])]
             if hops < 2 and pool:
                 asyncio.create_task(run_round(ch, [random.choice(pool)], "light", rest, hops + 1, random.randint(0, 2)))
         elif kind in ("改群名", "群简介") and info["kind"] == "group" and not info["has_user"]:
@@ -2468,6 +2586,7 @@ async def speak(agent, channel, tier, topic, extra="", hops=0):
         hist = recent(channel, CFG["context_messages"])
         pic = image_for_turn(hist)
         token = CURRENT_IMAGE.set(pic)
+        ch_token = CURRENT_CHANNEL.set(channel)
         if pic:
             extra = ("（聊天记录里“（发了一张图片）”那张图就附在这条消息里，你能直接看到它。照你看到的说；"
                      "看不清或认不出就直说，不要编。）") + extra
@@ -2476,6 +2595,7 @@ async def speak(agent, channel, tier, topic, extra="", hops=0):
             slot_agent = resolve_slot_agent(agent, "think" if tier == "strong" else "chat")
             raw, used = clean(agent, await generate(slot_agent, prompt, tier, topic, turn=turn)), tier
         except GeminiTurnSkipped:
+            CURRENT_CHANNEL.reset(ch_token)
             CURRENT_IMAGE.reset(token)
             await set_typing(channel, aid, False)
             return ""
@@ -2484,6 +2604,7 @@ async def speak(agent, channel, tier, topic, extra="", hops=0):
         CURRENT_IMAGE.reset(token)  # follow-ups, summaries and diaries never carry the picture
         await set_typing(channel, aid, False)
         if used == "error":
+            CURRENT_CHANNEL.reset(ch_token)
             print(f"[{aid}] {channel}: {raw[:200]}")
             if vis:
                 await post_bubbles(channel, aid, [raw], "error")
@@ -2523,6 +2644,7 @@ async def speak(agent, channel, tier, topic, extra="", hops=0):
                     text, acts = "", []
             finally:
                 await emit_activity(aid, "", channel=channel)
+        CURRENT_CHANNEL.reset(ch_token)
         bubbles = split_bubbles(agent, channel, text, used) if text else []
         if bubbles:
             last_spoke[aid] = time.time()
@@ -2574,12 +2696,15 @@ async def impulse(aid):
     """A moment of its own: nobody asked it anything, it decides what to do."""
     agent, ch = AGENTS[aid], "self:" + aid
     async with locks.setdefault(aid, asyncio.Lock()):
+        ch_token = CURRENT_CHANNEL.set(ch)
         try:
             imp_agent = resolve_slot_agent(agent, "impulse")
             raw = clean(agent, await generate(imp_agent, build_prompt(agent, ch, [], IMPULSE), "light", ""))
         except Exception as e:
             print(f"[{aid}] impulse: {str(e)[:160]}")
             return []
+        finally:
+            CURRENT_CHANNEL.reset(ch_token)
     acts = parse_actions(raw)[1][:3]
     query = next((arg or rest for kind, arg, rest in acts if kind == "上网"), "")
     if query:
@@ -2614,12 +2739,12 @@ async def run_round(channel, queue, tier, topic, hops=0, budget=None, extra="", 
             spoke.append(aid)
         if text and len(members) > 1 and budget > 0:
             for other in mentioned(text, exclude=aid):  # whoever gets @-ed may answer back
-                if other in members and other not in queue and turns.get(other, 0) < 2 and budget > 0:
+                if other in members and other not in queue and turns.get(other, 0) < 2 and budget > 0 and can_talk(AGENTS[other]):
                     queue.append(other)
                     budget -= 1
             keep_going = eager or (CFG.get("banter_chance", 0.4) if len(members) > 2 else 0.75)
             if not queue and budget > 0 and random.random() < keep_going:  # or someone just carries on
-                pool = [m for m in members if m != aid and turns.get(m, 0) < 2 and not asleep(m)]
+                pool = [m for m in members if m != aid and turns.get(m, 0) < 2 and not asleep(m) and can_talk(AGENTS[m])]
                 if pool:
                     queue.append(random.choice(pool))
                     budget -= 1
@@ -2692,6 +2817,7 @@ async def maybe_summarize(channel):
     if len(batch) < mem.get("summarize_every", 20):
         return
     _summarizing.add(channel)
+    ch_token = CURRENT_CHANNEL.set(f"summary:{channel}")
     try:
         cap = mem.get("chat_memory_chars", 1200)
         lines = "\n".join(f"{speaker(r['sender'])}: {IMAGE_RX.sub('（发了一张图片）', r['text'])}" for r in batch)
@@ -2711,6 +2837,7 @@ async def maybe_summarize(channel):
     except Exception as e:
         print("[memory]", str(e)[:200])
     finally:
+        CURRENT_CHANNEL.reset(ch_token)
         _summarizing.discard(channel)
 
 
@@ -2778,6 +2905,7 @@ async def run_work_task(aid, task, *, web=False):
             ok = False
             changed_files = []
             diff = {"created": [], "modified": [], "deleted": []}
+            ch_token = CURRENT_CHANNEL.set(f"work:{aid}")
             try:
                 try:
                     text = (await generate(work_agent, prompt, "strong", task, web=web) or "").strip()
@@ -2816,6 +2944,7 @@ async def run_work_task(aid, task, *, web=False):
                     "quota": {"used": used, "limit": limit},
                 }
             finally:
+                CURRENT_CHANNEL.reset(ch_token)
                 cur = habitat.load_state(aid, DATA_DIR, agent)
                 cur["status"] = "HOME"
                 cur["interruptible"] = True
@@ -2848,12 +2977,14 @@ async def write_diary(aid, day):
               "最后一行写“心情：几个字”。")
     async with locks.setdefault(aid, asyncio.Lock()):
         await emit_activity(aid, "diary", f"写 {day} 的日记")
+        ch_token = CURRENT_CHANNEL.set(f"diary:{aid}")
         try:
             slots = agent.get("slots") if isinstance(agent.get("slots"), dict) else {}
             diary_agent = resolve_slot_agent(agent, "diary")
             diary_tier = "strong" if slots.get("diary") and "reasoning" in route_capabilities(diary_agent) else "light"
             raw = clean(agent, await generate(diary_agent, prompt, diary_tier, "")).strip()
         finally:
+            CURRENT_CHANNEL.reset(ch_token)
             await emit_activity(aid, "")
     body = []
     for ln in raw.splitlines():
@@ -2887,9 +3018,20 @@ async def maybe_diaries():
     hour, day = house_now().hour, diary_day()
     if not (hour >= 20 or hour < 6) or not CFG.get("diary", True):
         return
+    now = time.time()
     for aid in AGENTS:
         key = f"{aid}:{day}"
+        if not can_talk(AGENTS[aid]):
+            continue
         if asleep(aid) and key not in _diary_busy and not kv_get("diary:" + key):
+            err_raw = kv_get("diaryerr:" + key)
+            if err_raw and "|" in err_raw:
+                try:
+                    _cnt_s, _ts_s = err_raw.split("|", 1)
+                    if now - float(_ts_s) < 1800:
+                        continue
+                except ValueError:
+                    pass
             _diary_busy.add(key)
 
             async def run(aid=aid, key=key):
@@ -2897,7 +3039,18 @@ async def maybe_diaries():
                     await write_diary(aid, day)
                 except Exception as e:
                     print(f"[diary] {aid}: {str(e)[:200]}")
-                    kv_set("diary:" + key, "failed")
+                    prev = kv_get("diaryerr:" + key)
+                    count = 0
+                    if prev and "|" in prev:
+                        try:
+                            count = int(prev.split("|", 1)[0])
+                        except ValueError:
+                            count = 0
+                    count += 1
+                    if count >= 3:
+                        kv_set("diary:" + key, "failed")
+                    else:
+                        kv_set("diaryerr:" + key, f"{count}|{time.time():.0f}")
                 finally:
                     _diary_busy.discard(key)
             asyncio.create_task(run())
@@ -2927,10 +3080,12 @@ def ai_group_channel():
 
 async def start_talk(channel, starter, extra, budget, eager=None):
     """An AI starts talking in a chat on its own; others may pick it up."""
+    if starter not in AGENTS or not can_talk(AGENTS[starter]):
+        return
     text = await speak(AGENTS[starter], channel, "light", "", extra, hops=1)
     if not text:
         return
-    members = [m for m in channel_info(channel)["members"] if m != starter]
+    members = [m for m in channel_info(channel)["members"] if m != starter and can_talk(AGENTS[m])]
     nxt = [m for m in mentioned(text, exclude=starter) if m in members] or \
           [m for m in random.sample(members, len(members)) if not asleep(m)][:1]
     if nxt:
@@ -2959,7 +3114,7 @@ async def maybe_event():
     au, now = CFG.get("autonomy", {}), time.time()
     if not au.get("enabled"):
         return
-    awake = [a for a in AGENTS if not asleep(a, now)]
+    awake = [a for a in AGENTS if not asleep(a, now) and can_talk(AGENTS[a])]
     ch = ai_group_channel()
     if ch and not kv_get("ai_group_kickoff") and len(awake) >= 3 and now - last_event > 120:
         kv_set("ai_group_kickoff", "1")  # once: they name their own group
@@ -3225,7 +3380,8 @@ async def news_tick(now=None):
                 message = save_message("group", "news", text, "news", commit=False)
         if push:
             await broadcast({"type": "message", "message": message})
-            await start_group_round("group", text + "\n" + world.NEWS_GUIDANCE, world.at_home(), restrict=True)
+            ready_home = [a for a in world.at_home() if can_talk(AGENTS[a])]
+            await start_group_round("group", text + "\n" + world.NEWS_GUIDANCE, ready_home, restrict=True)
 
 
 async def alarm_tick(now=None):
@@ -3932,7 +4088,7 @@ async def hang_picture(aid, channel, caption, prompt, refs, subjects, kind, plac
         world.log("photo", [aid] + [x for x in subjects if x != aid], f"{name}{what}：{caption}。")
     await broadcast({"type": "message", "message": message})
     await broadcast({"type": "photo", "id": cur.lastrowid})
-    pool = [m for m in channel_info(post_ch)["members"] if m != aid and not asleep(m)]
+    pool = [m for m in channel_info(post_ch)["members"] if m != aid and not asleep(m) and can_talk(AGENTS[m])]
     if pool:
         first = [x for x in subjects if x in pool][:1] or [random.choice(pool)]
         asyncio.create_task(run_round(post_ch, first, "light", caption, 1, random.randint(0, 2)))
@@ -4575,10 +4731,12 @@ PRESETS = [
 ]
 PROVIDER_NAMES = {"api": "OpenAI 兼容接口（大多数平台）", "anthropic_api": "Anthropic API（Claude）", "gemini_api": "Gemini API",
                   "mock": "演示模式（不接模型）", "claude_cli": "Claude Code 命令行（用订阅）", "codex_cli": "Codex 命令行（用订阅）",
-                  "grok_cli": "Grok 命令行（用订阅）", "agy_cli": "Antigravity 命令行（用订阅）"}
+                  "grok_cli": "Grok 命令行（用订阅）", "agy_cli": "Antigravity 命令行（用订阅）",
+                  "opencode_cli": "OpenCode 命令行"}
 # Per-route extras that only make sense for the endpoint they were written for: dropped when a member's route is replaced.
 ROUTE_EXTRAS = ("fallbacks", "preferred_routes", "thinking", "thinking_switch", "enable_thinking", "reasoning_effort",
-                "effort", "budget", "prices", "cny_per_million", "token_quota", "cooldown_s", "tiers", "light_effort", "web_turns")
+                "effort", "budget", "prices", "free_tier", "cny_per_million", "token_quota", "cooldown_s", "tiers",
+                "light_effort", "web_turns", "session_header", "extra_headers", "headers")
 config_lock = asyncio.Lock()
 
 
@@ -4643,6 +4801,9 @@ def _route_admin_view(rid, route):
         "timeout": route.get("timeout"),
         "web_search": bool(route.get("web_search")),
         "vision": route.get("vision", True),
+        "free_tier": bool(route.get("free_tier")),
+        "session_header": route.get("session_header", ""),
+        "extra_headers": dict(route.get("extra_headers")) if isinstance(route.get("extra_headers"), dict) else {},
         "work_max_turns": route.get("work_max_turns"),
         "capabilities": health["capabilities"],
         "health": health,
@@ -4908,10 +5069,13 @@ async def admin_member_test(aid: str, request: Request):
         return {"ok": bool(text), "text": text[:300], "seconds": round(time.time() - started, 1),
                 "error": "" if text else "模型回了空内容", "slot": slot, "provider": target.get("provider", ""), "model": model_used}
     prompt = (persona_of(agent) + f"\n\n{USER_NAME}刚把你的线路接好，正在测试。用你自己的口吻说一句话打个招呼，二十个字以内。只输出这句话：")
+    ch_token = CURRENT_CHANNEL.set(f"test:{aid}")
     try:
         text = clean(agent, await generate(target, prompt, tier, "测试", web=(slot == "web")))
     except Exception as e:
         return {"ok": False, "error": str(e)[:400], "slot": slot, "provider": target.get("provider", ""), "model": model_used}
+    finally:
+        CURRENT_CHANNEL.reset(ch_token)
     return {"ok": bool(text), "text": text[:300], "seconds": round(time.time() - started, 1),
             "error": "" if text else "模型回了空内容", "slot": slot, "provider": target.get("provider", ""), "model": model_used}
 
@@ -4978,6 +5142,34 @@ async def admin_route_save(request: Request):
         route["vision"] = bool(body["vision"])
     if "web_search" in body and body["web_search"] is not None:
         route["web_search"] = bool(body["web_search"])
+    if body.get("free_tier"):
+        route["free_tier"] = True
+    sess_hdr = str(body.get("session_header") or "").strip()[:80]
+    if sess_hdr:
+        if not re.fullmatch(r"[A-Za-z0-9-]+", sess_hdr):
+            raise HTTPException(400, "session_header 只能包含英文字母、数字和连字符")
+        route["session_header"] = sess_hdr
+    raw_hdrs = body.get("extra_headers")
+    if isinstance(raw_hdrs, str):
+        raw_hdrs = raw_hdrs.strip()
+        if raw_hdrs:
+            try:
+                raw_hdrs = json.loads(raw_hdrs)
+            except ValueError:
+                raise HTTPException(400, "extra_headers 不是合法的 JSON")
+        else:
+            raw_hdrs = {}
+    if isinstance(raw_hdrs, dict) and raw_hdrs:
+        clean_hdrs = {}
+        for k, v in raw_hdrs.items():
+            hk = str(k or "").strip()
+            if not hk or not re.fullmatch(r"[A-Za-z0-9-]+", hk) or hk.lower() in ("host", "content-length"):
+                continue
+            hv = str(v if v is not None else "").replace("\r", "").replace("\n", "").strip()
+            if hv:
+                clean_hdrs[hk] = hv[:300]
+        if clean_hdrs:
+            route["extra_headers"] = clean_hdrs
     for k, lo, hi, whole in (("max_tokens", 200, 64000, True), ("temperature", 0, 2, False),
                              ("timeout", 10, 900, True), ("work_max_turns", 1, 50, True)):
         val = clean_number(body.get(k), lo, hi, whole=whole)
@@ -5049,6 +5241,7 @@ async def admin_route_test(rid: str, request: Request):
         return {"ok": False, "error": "该线路未声明 tools 能力，不适合作为工作线路", "health": health}
     tier = "strong" if mode == "work" else "light"
     started = time.time()
+    ch_token = CURRENT_CHANNEL.set(f"test:{rid}")
     try:
         if mode == "work":
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_ws:
@@ -5058,6 +5251,8 @@ async def admin_route_test(rid: str, request: Request):
             text = (await generate(route_obj, "这是线路连通性测试。简短回复“就绪”。", tier, "测试") or "").strip()
     except Exception as e:
         return {"ok": False, "error": str(e)[:400], "seconds": round(time.time() - started, 1), "health": health}
+    finally:
+        CURRENT_CHANNEL.reset(ch_token)
     return {"ok": bool(text), "text": text[:300], "seconds": round(time.time() - started, 1),
             "error": "" if text else "模型回了空内容", "health": health}
 
