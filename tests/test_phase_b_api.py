@@ -2,6 +2,7 @@ import importlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -150,16 +151,37 @@ class TestPhaseBApi(unittest.TestCase):
     def test_modular_static_assets_served(self):
         r = self.client.get("/")
         self.assertEqual(r.status_code, 200)
+        self.assertIn("no-store", r.headers.get("cache-control", "").lower())
         html = r.text
-        self.assertIn('/static/css/app.css', html)
-        self.assertIn('/static/js/main.js', html)
+        m_css = re.search(r"/static/v/([0-9a-f]{10})/css/app\.css", html)
+        m_js = re.search(r"/static/v/([0-9a-f]{10})/js/main\.js", html)
+        self.assertIsNotNone(m_css, "missing versioned app.css URL")
+        self.assertIsNotNone(m_js, "missing versioned main.js URL")
+        ver = m_css.group(1)
+        self.assertEqual(ver, m_js.group(1))
+
+        for rel in ("css/app.css", "js/main.js", "js/console.js"):
+            ra = self.client.get(f"/static/v/{ver}/{rel}")
+            self.assertEqual(ra.status_code, 200, f"failed to serve versioned {rel}")
+            self.assertIn("immutable", ra.headers.get("cache-control", "").lower())
+            if rel == "js/console.js":
+                self.assertIn("mfFb1", ra.text)
+                self.assertIn("rfCooldown", ra.text)
+        rh = self.client.head(f"/static/v/{ver}/js/console.js")
+        self.assertEqual(rh.status_code, 200)
+        self.assertIn("immutable", rh.headers.get("cache-control", "").lower())
 
         for asset in sorted((self.root / "static" / "css").glob("*.css")):
             ra = self.client.get(f"/static/css/{asset.name}")
             self.assertEqual(ra.status_code, 200, f"failed to serve {asset.name}")
+            self.assertIn("no-cache", ra.headers.get("cache-control", "").lower())
         for asset in sorted((self.root / "static" / "js").glob("*.js")):
             ra = self.client.get(f"/static/js/{asset.name}")
             self.assertEqual(ra.status_code, 200, f"failed to serve {asset.name}")
+            self.assertIn("no-cache", ra.headers.get("cache-control", "").lower())
+
+        rt = self.client.get(f"/static/v/{ver}/..%2Fserver.py")
+        self.assertEqual(rt.status_code, 404)
 
 
 if __name__ == "__main__":

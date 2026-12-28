@@ -27,7 +27,7 @@ from pathlib import Path
 import httpx
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 import habitat
@@ -5930,12 +5930,62 @@ async def admin_settings_save(request: Request):
     return settings_view()
 
 
+_ASSET_VER_CACHE = {"sig": None, "ver": ""}
+
+
+def _asset_version():
+    static_root = ROOT / "static"
+    files = []
+    for sub in ("css", "js"):
+        d = static_root / sub
+        if d.is_dir():
+            files.extend(p for p in sorted(d.rglob("*")) if p.is_file())
+    if not files:
+        return "0"
+    sig = tuple((p.relative_to(static_root).as_posix(), p.stat().st_mtime_ns, p.stat().st_size) for p in files)
+    if _ASSET_VER_CACHE["sig"] == sig and _ASSET_VER_CACHE["ver"]:
+        return _ASSET_VER_CACHE["ver"]
+    h = hashlib.sha256()
+    for p in files:
+        h.update(p.relative_to(static_root).as_posix().encode("utf-8"))
+        h.update(b"\0")
+        h.update(p.read_bytes())
+        h.update(b"\0")
+    ver = h.hexdigest()[:10]
+    _ASSET_VER_CACHE["sig"] = sig
+    _ASSET_VER_CACHE["ver"] = ver
+    return ver
+
+
+class NoCacheStaticFiles(StaticFiles):
+    async def get_response(self, path: str, scope):
+        resp = await super().get_response(path, scope)
+        resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+        return resp
+
+
 @app.get("/")
 async def index():
-    return FileResponse(ROOT / "static" / "index.html")
+    html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    ver = _asset_version()
+    html = html.replace('href="/static/css/app.css"', f'href="/static/v/{ver}/css/app.css"')
+    html = html.replace('src="/static/js/main.js"', f'src="/static/v/{ver}/js/main.js"')
+    return HTMLResponse(html, headers={"Cache-Control": "no-store, must-revalidate"})
 
 
-app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+@app.api_route("/static/v/{ver}/{path:path}", methods=["GET", "HEAD"])
+async def static_versioned(ver: str, path: str):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", ver):
+        raise HTTPException(404)
+    static_root = (ROOT / "static").resolve()
+    target = (static_root / path).resolve()
+    if not target.is_relative_to(static_root) or not target.is_file():
+        raise HTTPException(404)
+    cache = "public, max-age=31536000, immutable" if ver == _asset_version() else "no-cache, must-revalidate"
+    return FileResponse(target, headers={"Cache-Control": cache})
+
+
+app.mount("/static", NoCacheStaticFiles(directory=ROOT / "static"), name="static")
 
 world.init(sys.modules[__name__])
 
