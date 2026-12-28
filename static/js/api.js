@@ -53,6 +53,11 @@ export const OUTING = {
 export const ROOM_ICON = { bedroom: '🛏️', living: '🛋️', game: '🎮', dining: '🍽️', out: '🚪' };
 export const ACT_TEXT = {
   wiki: '正在查维基',
+  book: '正在找书',
+  music: '正在找歌',
+  news: '正在搜资讯',
+  media: '正在查作品',
+  video: '正在看视频',
   web: '正在上网查资料',
   search: '正在翻聊天记录',
   read: '正在看书',

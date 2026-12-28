@@ -779,6 +779,18 @@ async function loadSettings() {
         <button type="button" class="ghost" id="stFeedsRefresh">🔄 立即刷新天气与新闻</button>
         <span class="hint" id="stFeedsMsg" style="margin:0"></span>
       </div>
+      <div class="fsec">🧭 探索渠道与扩展来源（找书 / 找歌 / 搜资讯 / 查作品 / 看视频）</div>
+      <label class="chk"><input type="checkbox" id="stDiscEn" ${s.discovery_enabled !== false ? 'checked' : ''}>启用扩展探索渠道（允许居民主动检索与自动解析群主发送的视频链接）</label>
+      <div class="hint" style="margin:4px 0 8px">${
+        Object.entries(s.discovery_categories || {})
+          .map(([k, meta]) => {
+            const provs = ((s.discovery_providers || {})[k] || []).filter(p => p.enabled).map(p => esc(p.label)).join('、');
+            return `<div><b>[${esc(meta.verb)}]</b> ${esc(meta.label)}：${provs || '无启用源'}</div>`;
+          })
+          .join('')
+      }</div>
+      <label>自定义补充 RSS 源（每行一条：<code>分类|名称|URL</code>，分类可选 tech/science/acg/general）</label>
+      <textarea id="stCustomFeeds" rows="3" placeholder="tech|某独立博客|https://example.com/feed.xml">${esc((s.news_custom_feeds || []).map(f => `${f.category || 'general'}|${f.name || 'RSS'}|${f.url || ''}`).join('\n'))}</textarea>
       <div class="fsec">游客</div>
       <label class="chk"><input type="checkbox" id="stGuest" ${s.guest_chat ? 'checked' : ''}>没登录的人也能看大群聊天</label>
       <label class="chk"><input type="checkbox" id="stGuestW" ${s.guest_world ? 'checked' : ''}>游客还能看冰箱、便签和小屋日志</label>
@@ -832,6 +844,8 @@ async function loadSettings() {
         news_categories: cats,
         news_slots: $('stNewsSlots').value,
         news_exclude_regex: $('stNewsExcl').value,
+        news_custom_feeds: $('stCustomFeeds').value,
+        discovery_enabled: $('stDiscEn').checked,
         guest_chat: $('stGuest').checked,
         guest_world: $('stGuestW').checked, think_mode: $('stThinkMode').value,
       });

@@ -87,7 +87,7 @@ export async function renderSpace(focusWork = false) {
           <button type="button" class="ghost" id="libUploadBtn" style="padding:3px 10px;font-size:12px">＋ 上传 .txt/.md</button>
         </div>
       </div>
-      <div class="hint" style="margin:0 0 10px">居民可用 <code>[看书 书名]</code> 逐节阅读，每人独立记录书签进度。支持 UTF-8 / GB18030，10MB 以内。</div>
+      <div class="hint" style="margin:0 0 10px">居民可用 <code>[看书 书名]</code> 逐节阅读，或用 <code>[找书 搬上架 书名]</code> 把维基文库公版书搬上书架。支持 UTF-8 / GB18030，10MB 以内。</div>
       <div id="libMsg" class="hint" style="margin:0 0 8px"></div>
       <div class="file-list">${
         libBooks.length
@@ -253,6 +253,38 @@ export async function renderSpace(focusWork = false) {
           </form>
           <div id="spWikiRes" class="work-res hidden"></div>
         </div>
+        <div class="scard">
+          <div class="scard-head"><h3>🧭 探索与检索足迹</h3><span class="hint" style="margin:0">${(info.discovery_history || []).length} 条</span></div>
+          <div style="max-height:220px;overflow-y:auto">${
+            (info.discovery_history || []).length
+              ? info.discovery_history
+                  .map(
+                    d => `<div class="wiki-item">
+                      <div class="wiki-meta">
+                        <span class="cap">${esc(d.category || '')}</span>
+                        ${d.ok && d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener noreferrer">${esc(d.title || d.query)} ↗</a>` : `<b>${esc(d.title || d.query)}</b>`}
+                        <span class="hint tnum" style="margin:0">${esc((d.sources || []).join(' · '))}</span>
+                        <span class="hint tnum" style="margin:0">${esc(d.day || '')}</span>
+                      </div>
+                      <div class="wiki-snip">${esc(d.shelved_file ? `已搬上书架：${d.shelved_file}` : d.ok ? d.snippet || '' : '未查到')}</div>
+                    </div>`
+                  )
+                  .join('')
+              : '<div class="hint">ta 还没用过 [找书]/[找歌]/[搜资讯]/[查作品]/[看视频]。</div>'
+          }</div>
+          <form class="wiki-test" id="spDiscForm">
+            <select id="spDiscKind">
+              <option value="book">找书</option>
+              <option value="music">找歌</option>
+              <option value="news">搜资讯</option>
+              <option value="media">查作品</option>
+              <option value="video">看视频</option>
+            </select>
+            <input id="spDiscQ" placeholder="关键词或 B站/YouTube 链接" required>
+            <button type="submit" class="ghost">试查</button>
+          </form>
+          <div id="spDiscRes" class="work-res hidden"></div>
+        </div>
       </div>
     </div>`;
 
@@ -310,6 +342,34 @@ export async function renderSpace(focusWork = false) {
         el.textContent = r.ok ? `${r.title} (${r.source})\n${r.extract}\n${r.url}` : `未查到：${r.error || ''}`;
       } catch (err) {
         el.textContent = '查询失败：' + err.message;
+      }
+    };
+  }
+
+  if ($('spDiscForm')) {
+    $('spDiscForm').onsubmit = async e => {
+      e.preventDefault();
+      const kind = $('spDiscKind').value;
+      const q = $('spDiscQ').value.trim();
+      if (!q) return;
+      const el = $('spDiscRes');
+      el.classList.remove('hidden');
+      el.textContent = '检索中…';
+      try {
+        const r = await api(`/api/admin/discover?kind=${encodeURIComponent(kind)}&q=${encodeURIComponent(q)}`);
+        if (!r.ok) {
+          el.textContent = `未查到：${r.error || ''}`;
+          return;
+        }
+        if (r.shelved) {
+          el.textContent = `✓ 已搬上公共书架：《${r.shelved.title}》（${r.shelved.chars} 字）`;
+          return;
+        }
+        el.textContent = (r.items || [])
+          .map((it, i) => `${i + 1}. [${it.source}] ${it.title}${it.subtitle ? ` (${it.subtitle})` : ''}\n${(it.snippet || '').slice(0, 180)}${it.url ? `\n${it.url}` : ''}`)
+          .join('\n\n');
+      } catch (err) {
+        el.textContent = '检索失败：' + err.message;
       }
     };
   }

@@ -11,7 +11,7 @@ let logRows = [];
 let calOpen = false;
 let calMonth = null;
 const LOG_KINDS = [['all', '全部'], ['food', '吃的'], ['out', '出门'], ['life', '作息'], ['game', '游戏'], ['net', '上网'], ['misc', '日常']];
-const kindOf = k => ({ meal: 'food', fridge: 'food', dish: 'food', snack: 'food', shop: 'out', outing: 'out', plan: 'out', sleep: 'life', workout: 'life', game: 'game', browse: 'net', paper: 'net', news: 'net', read: 'misc', shared: 'misc' }[k] || 'misc');
+const kindOf = k => ({ meal: 'food', fridge: 'food', dish: 'food', snack: 'food', shop: 'out', outing: 'out', plan: 'out', sleep: 'life', workout: 'life', game: 'game', browse: 'net', discover: 'net', paper: 'net', news: 'net', read: 'misc', shared: 'misc' }[k] || 'misc');
 
 function roomCardHtml(r, clickable, world) {
   const here = S.houseData.agents.filter(a => a.room === r.id);
