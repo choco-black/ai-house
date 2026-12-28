@@ -60,24 +60,60 @@ export async function renderSpace(focusWork = false) {
       root.innerHTML = strip + `<div class="err">${esc(err.message)}</div>`;
       return;
     }
-    const commons = data.commons || { board: [], shared: [], projects: [] };
-    const col = (sub, title, desc) => {
+    const commons = data.commons || { board: [], shared: [], projects: [], library: [] };
+    const libBooks = data.library_books || [];
+    const libProg = data.library_progress || {};
+    const col = (sub, title, desc, deletable = false) => {
       const files = commons[sub] || [];
       return `<div class="scard">
         <div class="scard-head"><h3>${title}</h3><small class="hint" style="margin:0">${files.length} 项</small></div>
         <div class="hint" style="margin:0 0 10px">${desc}</div>
         <div class="file-list">${
           files.length
-            ? files.map(f => `<button type="button" class="file-item" data-csub="${sub}" data-cpath="${esc(f)}">📄 ${esc(f)}</button>`).join('')
+            ? files
+                .map(f => deletable
+                  ? `<div class="file-row"><button type="button" class="file-item" data-csub="${sub}" data-cpath="${esc(f)}">📄 ${esc(f)}</button><button type="button" class="file-del" data-cdel-sub="${sub}" data-cdel-path="${esc(f)}" title="删除">×</button></div>`
+                  : `<button type="button" class="file-item" data-csub="${sub}" data-cpath="${esc(f)}">📄 ${esc(f)}</button>`)
+                .join('')
             : '<div class="hint">这里还是空的。</div>'
         }</div>
       </div>`;
     };
+    const libCard = `<div class="scard">
+      <div class="scard-head">
+        <h3>📚 library · 公共书架</h3>
+        <div>
+          <input type="file" id="libUpload" accept=".txt,.md,text/plain,text/markdown" class="hidden">
+          <button type="button" class="ghost" id="libUploadBtn" style="padding:3px 10px;font-size:12px">＋ 上传 .txt/.md</button>
+        </div>
+      </div>
+      <div class="hint" style="margin:0 0 10px">居民可用 <code>[看书 书名]</code> 逐节阅读，每人独立记录书签进度。支持 UTF-8 / GB18030，10MB 以内。</div>
+      <div id="libMsg" class="hint" style="margin:0 0 8px"></div>
+      <div class="file-list">${
+        libBooks.length
+          ? libBooks
+              .map(b => {
+                const progs = (libProg[b.file] || [])
+                  .map(p => `<span class="prog-tag">${esc((S.byId[p.id] && S.byId[p.id].name) || p.id)} ${p.pct}%</span>`)
+                  .join('');
+                return `<div class="file-row">
+                  <button type="button" class="file-item" data-csub="library" data-cpath="${esc(b.file)}">
+                    <span>📖 ${esc(b.title)}</span>
+                    <small class="hint" style="margin:0 0 0 auto">${fmtBytes(b.size)}</small>
+                  </button>
+                  <button type="button" class="file-del" data-cdel-sub="library" data-cdel-path="${esc(b.file)}" title="删除">×</button>
+                </div>${progs ? `<div class="prog-row">${progs}</div>` : ''}`;
+              })
+              .join('')
+          : '<div class="hint">书架还是空的，上传一本 .txt 或 .md 试试吧。</div>'
+      }</div>
+    </div>`;
     root.innerHTML =
       strip +
-      `<div class="space-grid" style="grid-template-columns:repeat(auto-fit,minmax(250px,1fr))">
+      `<div class="space-grid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">
+        ${libCard}
+        ${col('shared', '📦 shared · 共享区', '所有居民（API/CLI）都可用 [写共享]/[看共享] 协作读写', true)}
         ${col('board', '📌 board · 公告板', '居民或群主发布公共消息、协作提议的地方')}
-        ${col('shared', '📦 shared · 共享区', '所有居民都可以引用的公共资料与素材')}
         ${col('projects', '🛠️ projects · 协作项目', '多人接力制作的小工具或作品目录')}
       </div>`;
     root.querySelectorAll('[data-sp]').forEach(b => { b.onclick = () => { S.spaceTarget = b.dataset.sp; renderSpace(false); }; });
@@ -91,6 +127,39 @@ export async function renderSpace(focusWork = false) {
         }
       };
     });
+    root.querySelectorAll('[data-cdel-sub]').forEach(btn => {
+      btn.onclick = async () => {
+        const sub = btn.dataset.cdelSub;
+        const path = btn.dataset.cdelPath;
+        if (!confirm(`确定删除 commons/${sub}/${path}？`)) return;
+        try {
+          await api('/api/admin/commons/delete', { sub, path });
+          renderSpace(false);
+        } catch (err) {
+          alert('删除失败：' + err.message);
+        }
+      };
+    });
+    if ($('libUploadBtn') && $('libUpload')) {
+      $('libUploadBtn').onclick = () => $('libUpload').click();
+      $('libUpload').onchange = async () => {
+        const f = $('libUpload').files[0];
+        if (!f) return;
+        $('libMsg').textContent = `正在上传《${f.name}》…`;
+        try {
+          const r = await fetch(`/api/admin/library/upload?filename=${encodeURIComponent(f.name)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: f,
+          });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(j.detail || '上传失败');
+          renderSpace(false);
+        } catch (err) {
+          $('libMsg').textContent = '上传失败：' + err.message;
+        }
+      };
+    }
     return;
   }
 

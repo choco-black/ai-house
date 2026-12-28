@@ -763,6 +763,22 @@ async function loadSettings() {
       </div>
       <label class="chk"><input type="checkbox" id="stWorld" ${s.world ? 'checked' : ''}>启用小屋系统（便签、闹钟、精力心情、自主冲动与动态日志）</label>
       <label class="chk"><input type="checkbox" id="stLifeSim" ${s.life_sim ? 'checked' : ''}>模拟日常（自动做饭、买菜、打游戏、健身、出门；关闭即为纯真实空间）</label>
+      <div class="fsec">🌤️ 窗外天气与 📰 客厅新闻板（真实世界输入）</div>
+      <label class="chk"><input type="checkbox" id="stWeatherEn" ${s.weather_enabled ? 'checked' : ''}>启用窗外实时天气（Open-Meteo 免费免 Key）</label>
+      <div class="frow">
+        <div><label>天气城市</label><input id="stWeatherCity" list="weatherCities" value="${esc(s.weather_city || '西安')}" placeholder="如 西安 / 北京 / 上海"><datalist id="weatherCities">${(s.weather_cities || ['西安', '北京', '上海', '广州', '深圳', '成都', '杭州']).map(c => `<option value="${esc(c)}">`).join('')}</datalist></div>
+        <div><label>当前缓存</label><div class="hint" id="stWeatherSum" style="padding:9px 0">${esc(s.weather_summary || '尚未获取（保存并刷新后显示）')}</div></div>
+      </div>
+      <label class="chk"><input type="checkbox" id="stNewsEn" ${s.news_feed_enabled ? 'checked' : ''}>启用客厅 RSS 新闻板（自动定时抓取，默认屏蔽炒股/行情）</label>
+      <div class="picks">${Object.entries(s.news_category_labels || { tech: '科技与 AI', science: '科普与人文', acg: 'ACG 与游戏', general: '综合简报' }).map(([k, lbl]) => `<label class="pick"><input type="checkbox" name="stNewsCat" value="${esc(k)}" ${(s.news_categories || []).includes(k) ? 'checked' : ''}><span>${esc(lbl)}</span></label>`).join('')}</div>
+      <div class="frow">
+        <div><label>每日推送时段（最多3个，逗号分隔）</label><input id="stNewsSlots" value="${esc((s.news_slots || ['09:00', '14:00', '20:00']).join(', '))}" placeholder="09:00, 14:00, 20:00"></div>
+        <div><label>屏蔽词正则（exclude_regex）</label><input id="stNewsExcl" value="${esc(s.news_exclude_regex || '')}"></div>
+      </div>
+      <div style="margin:6px 0 4px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <button type="button" class="ghost" id="stFeedsRefresh">🔄 立即刷新天气与新闻</button>
+        <span class="hint" id="stFeedsMsg" style="margin:0"></span>
+      </div>
       <div class="fsec">游客</div>
       <label class="chk"><input type="checkbox" id="stGuest" ${s.guest_chat ? 'checked' : ''}>没登录的人也能看大群聊天</label>
       <label class="chk"><input type="checkbox" id="stGuestW" ${s.guest_world ? 'checked' : ''}>游客还能看冰箱、便签和小屋日志</label>
@@ -776,18 +792,50 @@ async function loadSettings() {
     if (!f) return;
     try { await upload('/api/admin/avatar/user', f); } catch (err) { $('stErr').textContent = err.message; }
   };
+  if ($('stFeedsRefresh')) {
+    $('stFeedsRefresh').onclick = async () => {
+      const btn = $('stFeedsRefresh');
+      const msg = $('stFeedsMsg');
+      btn.disabled = true;
+      msg.textContent = '刷新中…';
+      try {
+        const r = await api('/api/admin/feeds/refresh', {});
+        const parts = [];
+        if (r.weather) {
+          parts.push(r.weather.ok ? `天气 ✓ ${r.weather.summary}` : `天气 ✗ ${r.weather.error || ''}`);
+          if (r.weather.ok && $('stWeatherSum')) $('stWeatherSum').textContent = r.weather.summary;
+        }
+        if (r.news) {
+          parts.push(r.news.ok ? `新闻 ✓ ${r.news.updates} 时段（${r.news.feeds_ok ?? '-'} 源）` : `新闻 ✗ ${r.news.error || ''}`);
+        }
+        msg.textContent = parts.length ? parts.join(' · ') : '天气和新闻板均未启用';
+      } catch (err) {
+        msg.textContent = '刷新失败：' + err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  }
   $('setForm').onsubmit = async e => {
     e.preventDefault();
     try {
-      await api('/api/admin/settings', {
+      const cats = [...$('setForm').querySelectorAll('input[name="stNewsCat"]:checked')].map(i => i.value);
+      const saved = await api('/api/admin/settings', {
         owner_intro: $('stIntro').value, house_intro: $('stHouseIntro').value,
         timezone: $('stZone').value, helper: $('stHelper').value,
         autonomy: $('stAuto').checked, max_events_per_day: $('stEvents').value,
         sticker_chance: $('stStk').value, context_messages: $('stCtx').value,
         world: $('stWorld').checked, life_sim: $('stLifeSim').checked,
+        weather_enabled: $('stWeatherEn').checked,
+        weather_city: $('stWeatherCity').value.trim(),
+        news_feed_enabled: $('stNewsEn').checked,
+        news_categories: cats,
+        news_slots: $('stNewsSlots').value,
+        news_exclude_regex: $('stNewsExcl').value,
         guest_chat: $('stGuest').checked,
         guest_world: $('stGuestW').checked, think_mode: $('stThinkMode').value,
       });
+      if ($('stWeatherSum') && saved.weather_summary) $('stWeatherSum').textContent = saved.weather_summary;
       S.guestChatEnabled = !!(await api('/api/state')).guest_chat_enabled;
       $('stErr').className = 'err ok';
       $('stErr').textContent = '保存好了 ✓';

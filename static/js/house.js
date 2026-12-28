@@ -11,7 +11,7 @@ let logRows = [];
 let calOpen = false;
 let calMonth = null;
 const LOG_KINDS = [['all', '全部'], ['food', '吃的'], ['out', '出门'], ['life', '作息'], ['game', '游戏'], ['net', '上网'], ['misc', '日常']];
-const kindOf = k => ({ meal: 'food', fridge: 'food', dish: 'food', snack: 'food', shop: 'out', outing: 'out', plan: 'out', sleep: 'life', workout: 'life', game: 'game', browse: 'net', paper: 'net' }[k] || 'misc');
+const kindOf = k => ({ meal: 'food', fridge: 'food', dish: 'food', snack: 'food', shop: 'out', outing: 'out', plan: 'out', sleep: 'life', workout: 'life', game: 'game', browse: 'net', paper: 'net', news: 'net', read: 'misc', shared: 'misc' }[k] || 'misc');
 
 function roomCardHtml(r, clickable, world) {
   const here = S.houseData.agents.filter(a => a.room === r.id);
@@ -186,9 +186,13 @@ export function renderWorld() {
   renderDishes();
   const board = $('newsBoard');
   const news = S.worldData.news || [];
+  const weather = S.worldData.weather;
   if (board) {
-    board.hidden = !news.length;
-    board.innerHTML = news.length ? '<strong>📰 客厅新闻板</strong>' + news.map(item => `<p><b>${esc(item.title)}</b>——${esc(item.fact)}</p>`).join('') : '';
+    const hasW = !!(weather && weather.summary);
+    board.hidden = !news.length && !hasW;
+    board.innerHTML =
+      (hasW ? `<div class="weather-line">🌤️ ${esc(weather.summary)}</div>` : '') +
+      (news.length ? '<strong>📰 客厅新闻板</strong>' + news.map(item => `<p><b>${esc(item.title)}</b>——${esc(item.fact)}</p>`).join('') : '');
   }
   $('fridge').innerHTML = S.worldData.pantry.length
     ? S.worldData.pantry.map(p => `<span>${esc(p.item)} ${+p.qty.toFixed(1)}${esc(p.unit)}${S.guest ? '' : `<button type="button" data-rm="${esc(p.item)}" title="拿走">×</button>`}</span>`).join('')

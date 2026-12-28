@@ -55,6 +55,8 @@ export const ACT_TEXT = {
   wiki: '正在查维基',
   web: '正在上网查资料',
   search: '正在翻聊天记录',
+  read: '正在看书',
+  shared: '正在翻共享笔记',
   work: '正在工作区干活',
   diary: '正在写日记',
 };

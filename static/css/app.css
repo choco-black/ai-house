@@ -704,6 +704,13 @@ button.pawn:hover { background: var(--hover); }
 .decor { font-size: 11px; color: var(--mute); margin-top: 6px; line-height: 1.35; text-align: center; }
 .news-board { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: #a3916518; border: 1px solid #a391652e; overflow-wrap: anywhere; }
 .news-board p { margin: 5px 0; font-size: 13px; }
+.weather-line { font-size: 12.5px; color: var(--ink-soft); margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px dashed var(--line); }
+.file-row { display: flex; align-items: stretch; gap: 5px; }
+.file-row .file-item { flex: 1; min-width: 0; }
+.file-del { border: 1px solid var(--line); background: var(--elevated); color: var(--mute); border-radius: 9px; padding: 0 9px; cursor: pointer; font-size: 15px; line-height: 1; }
+.file-del:hover { color: var(--warn); border-color: var(--warn); }
+.prog-row { display: flex; flex-wrap: wrap; gap: 4px; margin: -1px 0 4px 4px; }
+.prog-tag { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
 
 /* Resident quick action popover */
 .res-pop {

@@ -629,6 +629,27 @@ def resolve_by_shopping(shoppers, bought):
                     S.note("dm:" + by, by, f"撕下了你贴的便签「{n['text']}」：{'、'.join(hit[:3])}买回来了"))
 
 
+def weather_data():
+    if not S.CFG.get("weather", {}).get("enabled"):
+        return None
+    return S.habitat.load_weather_cache(S.DATA_DIR)
+
+
+def weather_text():
+    w = weather_data()
+    if not w or not w.get("summary"):
+        return ""
+    return f"\n窗外天气：{w['summary']}"
+
+
+def library_text():
+    books = S.habitat.list_library_books(S.DATA_DIR, limit=6)
+    if not books:
+        return ""
+    titles = "".join(f"《{b['title']}》" for b in books)
+    return f"\n公共书架上有：{titles}（想读一节可以用 [看书 书名]）"
+
+
 def brief():
     """A few lines of shared reality for every prompt: what happened at home today, the fridge, the notes on its door."""
     if not enabled():
@@ -638,6 +659,8 @@ def brief():
         rows = [r for r in recent_log(30, day_start()) if r.get("kind") not in FAKE_LOG_KINDS][-7:]
         lines = [f"{S.datetime.fromtimestamp(r['ts'], tz).strftime('%H:%M')} {r['text']}" for r in rows]
         out = "【小屋今天】" + ("\n" + "\n".join(lines) if lines else "还没什么特别动态。")
+        out += weather_text()
+        out += library_text()
         board = news_updates(S.house_now())
         out += paper_text() if board is None else news_text(board)
         stuck = notes()[-8:]
@@ -664,6 +687,8 @@ def brief():
     pl = plans()[:4]
     if pl:
         out += "\n约好的事（回就写 [答应 编号] 或 [不去 编号 为什么]）：\n" + "\n".join(plan_line(p) for p in pl)
+    out += weather_text()
+    out += library_text()
     board = news_updates(S.house_now())
     out += paper_text() if board is None else news_text(board)
     stuck = notes()[-8:]

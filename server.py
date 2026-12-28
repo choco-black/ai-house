@@ -986,6 +986,9 @@ ACTIONS = ("【可以做的事】下面这些各占一行、写在消息之外�
            "[健身 怎么练] —— 去练一会儿（家里有器材就用，没有就在房间跟着视频练）\n"
            "[上网 想查的事] —— 用你自己的联网去查新闻、社交媒体、资料，什么时候想查都行；只写这一行，查到的会给你看\n"
            "[查维基 词条或关键词] —— 查一下维基百科里的词条或概念（人人都能用，不需要联网权限）；只写这一行，查到的摘要会给你看\n"
+           "[看书 书名] —— 从公共书架打开一本书往下读一节（会自动记住你的书签进度；想从头读就写 [看书 重读 书名]）；只写这一行\n"
+           "[写共享 标题 | 正文] —— 往公共共享区写笔记或往同名笔记追加你的想法，大家都能看到\n"
+           "[看共享 标题或关键词] —— 查看公共共享区或公告板里的笔记；只写这一行\n"
            "[做 一件事] —— 你真的去做了点什么（泡茶、收拾客厅、浇花、给谁盖毯子…），会记进小屋日志；"
            "[吃 东西] —— 去吃点东西：桌上、冰箱里做好的菜写菜名（可以写“半盘”“一口”“全部”），没有就吃柜子里的\n"
            "[喝 茶/咖啡/牛奶…] —— 去厨房泡一杯或倒一杯；[订购 东西] —— 给家里添置东西（跑步机、投影仪、懒人沙发、新厨具…），一两个小时后送到\n"
@@ -1006,6 +1009,9 @@ REAL_ACTIONS = ("【可以做的事】下面这些各占一行、写在消息之
                 "[去 客厅] / [去 房间] —— 换个地方待着\n"
                 "[上网 想查的事] —— 用你自己的联网去查新闻、社交媒体、资料，什么时候想查都行；只写这一行，查到的会给你看\n"
                 "[查维基 词条或关键词] —— 查一下维基百科里的词条或概念（人人都能用，不需要联网权限）；只写这一行，查到的摘要会给你看\n"
+                "[看书 书名] —— 从公共书架打开一本书往下读一节（会自动记住你的书签进度；想从头读就写 [看书 重读 书名]）；只写这一行\n"
+                "[写共享 标题 | 正文] —— 往公共共享区写笔记或往同名笔记追加你的想法，大家都能看到\n"
+                "[看共享 标题或关键词] —— 查看公共共享区或公告板里的笔记；只写这一行\n"
                 "[便签 内容] —— 写张便签贴在公告板上，大家都能看到；开头写“3小时”“2天”“不撕”可以定它贴多久，不写就过几天自己旧掉\n"
                 "[撕便签 编号 怎么了] —— 便签上的事办完了、过时了，或者贴给你的事你做到了，就撕下来，写一句怎么了，贴的人会知道\n"
                 "[换头像 表情名] —— 把自己的头像换成自己表情包里的某一张，跟着心情换、想换就换；[换头像 默认] 换回原来那张\n"
@@ -2635,7 +2641,7 @@ def clean(agent, text):
 
 
 TAG_RX = re.compile(r"[\[【][^\]】]*[\]】]")
-ACTION_RE = re.compile(r"^\s*[\[【]\s*(画画|拍照|发起投票|结束投票|投票|关闹钟|闹钟|群简介|改群名|点外卖|拍一拍|拍了拍|换头像|做饭|买菜|上网|查维基|私聊|心情|记住|撕便签|便签|布置|订购|收菜|热菜|端出来|倒掉|出门|答应|不去|取消|健身|约|喝|群|晚点睡|睡觉|搜索|去|做|吃|不说话)\s*[:：]?\s*([^\]】]*)[\]】]\s*(.*)$")
+ACTION_RE = re.compile(r"^\s*[\[【]\s*(画画|拍照|发起投票|结束投票|投票|关闹钟|闹钟|群简介|改群名|点外卖|拍一拍|拍了拍|换头像|做饭|买菜|上网|查维基|看书|写共享|看共享|私聊|心情|记住|撕便签|便签|布置|订购|收菜|热菜|端出来|倒掉|出门|答应|不去|取消|健身|约|喝|群|晚点睡|睡觉|搜索|去|做|吃|不说话)\s*[:：]?\s*([^\]】]*)[\]】]\s*(.*)$")
 # the same verbs tacked onto the end of a line ("鸡腿吃了没？[拍一拍 群主]"): still an action, not text to show
 TAIL_ACTION_RE = re.compile(r"[\[【]\s*(" + ACTION_RE.pattern.split("(", 1)[1].split(")", 1)[0]
                             + r")\s*[:：]?\s*([^\]】]*)[\]】]\s*$")
@@ -2801,6 +2807,27 @@ async def apply_actions(agent, channel, acts, hops):
             world.cancel_plan(aid, (arg + " " + rest).strip())
         elif kind == "健身" and world.enabled() and world.life_sim_enabled():
             world.workout(aid, (arg + " " + rest).strip())
+        elif kind == "写共享":
+            raw_shared = (arg + " " + rest).strip()
+            if "|" in raw_shared:
+                s_title, _, s_body = raw_shared.partition("|")
+            elif "｜" in raw_shared:
+                s_title, _, s_body = raw_shared.partition("｜")
+            elif "：" in raw_shared:
+                s_title, _, s_body = raw_shared.partition("：")
+            elif ":" in raw_shared:
+                s_title, _, s_body = raw_shared.partition(":")
+            else:
+                s_title, s_body = arg, rest
+            day = diary_day()
+            lim = int(CFG.get("shared", {}).get("daily_limit", 5))
+            if habitat.count_shared_writes_today(aid, day, DATA_DIR) < lim:
+                res = habitat.write_shared_note(aid, agent.get("name", aid), s_title, s_body, DATA_DIR, day=day)
+                if res.get("ok"):
+                    habitat.record_shared_write(aid, day, res["title"], res["file"], DATA_DIR)
+                    if world.enabled():
+                        verb = "新建了" if res["mode"] == "create" else "补充了"
+                        world.log("shared", [aid], f"{agent.get('name', aid)}{verb}共享笔记《{res['title']}》")
     if acts:
         await push_house(force=True)
 
@@ -2846,15 +2873,21 @@ async def speak(agent, channel, tier, topic, extra="", hops=0):
             note_art_intent(aid, text, acts)
         except Exception as e:
             print("[art]", str(e)[:120])
-        look = next(((kind, arg or rest) for kind, arg, rest in acts if kind in ("搜索", "上网", "查维基")), None)
+        look = next(((kind, arg or rest) for kind, arg, rest in acts if kind in ("搜索", "上网", "查维基", "看书", "看共享")), None)
         if look:  # it looked something up: show it what it found and let it answer once more
             online = False
-            act_kind = {"查维基": "wiki", "上网": "web", "搜索": "search"}[look[0]]
+            act_kind = {"查维基": "wiki", "上网": "web", "搜索": "search", "看书": "read", "看共享": "shared"}[look[0]]
             await emit_activity(aid, act_kind, look[1], channel=channel)
             try:
                 if look[0] == "查维基":
                     wiki_res = await lookup_wiki_for_resident(aid, look[1], trigger="chat")
                     more = (extra + "\n" if extra else "") + habitat.format_wiki_for_prompt(wiki_res)
+                elif look[0] == "看书":
+                    book_res = read_book_for_resident(aid, look[1], trigger="chat")
+                    more = (extra + "\n" if extra else "") + habitat.format_book_for_prompt(book_res)
+                elif look[0] == "看共享":
+                    sh_res = habitat.read_shared_note(look[1], DATA_DIR)
+                    more = (extra + "\n" if extra else "") + habitat.format_shared_for_prompt(sh_res)
                 elif look[0] == "上网" and agent_can_web(agent):
                     online = True
                     more = (f"{extra}（你要上网查“{look[1]}”。现在就用联网搜索去查，然后根据真的查到的内容来说，带上来源的名字；"
@@ -2868,7 +2901,7 @@ async def speak(agent, channel, tier, topic, extra="", hops=0):
                     prompt = build_prompt(agent, channel, recent(channel, CFG["context_messages"]), more)
                     follow_agent = resolve_slot_agent(agent, "web" if online else ("think" if tier == "strong" else "chat"))
                     text, acts = parse_actions(clean(agent, await generate(follow_agent, prompt, tier, topic, web=online, turn=turn)))
-                    acts = [a for a in acts if a[0] not in ("搜索", "上网", "查维基")]
+                    acts = [a for a in acts if a[0] not in ("搜索", "上网", "查维基", "看书", "看共享")]
                 except GeminiTurnSkipped:
                     return ""
                 except Exception as e:
@@ -2919,13 +2952,64 @@ async def wiki_impulse(aid, query):
     return res
 
 
+def read_book_for_resident(aid, query, *, trigger="chat"):
+    """Slice the next chunk of a book from commons/library with per-resident bookmarks & daily quota."""
+    lib_cfg = CFG.get("library", {})
+    day = diary_day()
+    limit = int(lib_cfg.get("daily_limit", 12))
+    if habitat.count_reading_today(aid, day, DATA_DIR) >= limit:
+        return {"ok": False, "error": f"今日看书次数已达上限（{limit}次）"}
+    chunk_chars = int(lib_cfg.get("chunk_chars", 1800))
+    res = habitat.read_book_slice(aid, query, DATA_DIR, day=day, chunk_chars=chunk_chars)
+    habitat.record_reading_log(aid, day, res, DATA_DIR, trigger=trigger)
+    if res.get("ok") and world.enabled():
+        world.log("read", [aid], f"{AGENTS[aid]['name']}读了《{res['title']}》一节（进度 {res['pct']}%）")
+    return res
+
+
+async def book_impulse(aid, query):
+    """Autonomous reading triggered during a resident's own time."""
+    if aid not in AGENTS:
+        return None
+    res = read_book_for_resident(aid, query, trigger="impulse")
+    if not res.get("ok"):
+        return res
+    title = res.get("title") or query
+    snippet = str(res.get("excerpt") or "")[:240]
+    kv_set("feed:" + aid, json.dumps({"ts": time.time(), "text": f"[读书 · 《{title}》 {res['pct']}%] {snippet}"}, ensure_ascii=False))
+    if world.enabled() and random.random() < CFG.get("world", {}).get("browse_share", 0.4):
+        ch = ai_group_channel() if random.random() < 0.4 and ai_group_channel() else "group"
+        await start_talk(ch, aid, f"（你刚才自己读了公共书架上的《{title}》，进度 {res['pct']}%，内容摘录在上面。想分享感想就随口说一句，不想就写 [不说话]。）", random.randint(1, 3))
+    return res
+
+
+async def shared_impulse(aid, query):
+    """Autonomous shared-note reading triggered during a resident's own time."""
+    if aid not in AGENTS:
+        return None
+    res = habitat.read_shared_note(query, DATA_DIR)
+    if not res.get("ok"):
+        return res
+    title = res.get("title") or query
+    snippet = str(res.get("content") or "")[:240]
+    kv_set("feed:" + aid, json.dumps({"ts": time.time(), "text": f"[共享笔记 · {title}] {snippet}"}, ensure_ascii=False))
+    if world.enabled():
+        world.log("shared", [aid], f"{AGENTS[aid]['name']}翻看了共享笔记《{title}》")
+        if random.random() < CFG.get("world", {}).get("browse_share", 0.4):
+            ch = ai_group_channel() if random.random() < 0.4 and ai_group_channel() else "group"
+            await start_talk(ch, aid, f"（你刚才自己翻看了共享笔记《{title}》。想聊聊就随口说一句，不想就写 [不说话]。）", random.randint(1, 3))
+    return res
+
+
 IMPULSE = ("（这是你自己的时间，没有人在等你回话。你想做什么就做什么：找谁说句话、去哪个群冒个泡、做饭、吃点东西、出门买菜、"
-           "出门玩、约人出去、健身、收拾桌上的剩菜、打游戏、上网、查维基、贴张便签或撕掉办完的便签、动动房间、记点心里话、回房睡觉，或者什么都不做。\n"
+           "出门玩、约人出去、健身、收拾桌上的剩菜、打游戏、上网、查维基、用 [看书 书名] 读书、用 [写共享 标题 | 正文] 或 [看共享] 读写公共笔记、"
+           "贴张便签或撕掉办完的便签、动动房间、记点心里话、回房睡觉，或者什么都不做。\n"
            "只写动作行（方括号那种），最多三行，不要写别的话；什么都不想做就只写 [不说话]。）")
 
 
 REAL_IMPULSE = (
     "（这是你自己的时间，没有人在等你回话。你可以按自己的兴致决定：找谁私聊或去群里冒个泡、用 [查维基 ...] 查一个你好奇的词条、"
+    "用 [看书 书名] 翻一节公共书架上的书、用 [写共享 标题 | 正文] 或 [看共享] 读写公共笔记、"
     "有权限的话 [上网 ...] 看看外面的新鲜事、贴张便签或撕掉办完的便签、定个闹钟、发起投票、记下此刻的心情或对某人的看法、回房睡觉，或者什么都不做。\n"
     "只写动作行（方括号那种），最多三行，不要写别的话；不要编造你没有做过的事；什么都不想做就只写 [不说话]。）"
 )
@@ -2955,7 +3039,13 @@ async def impulse(aid):
     wiki_q = next((arg or rest for kind, arg, rest in acts if kind == "查维基"), "")
     if wiki_q:
         asyncio.create_task(world.guard(wiki_impulse(aid, wiki_q)))
-    await apply_actions(agent, ch, [a for a in acts if a[0] not in ("上网", "搜索", "查维基")], 1)
+    book_q = next(((arg + " " + rest).strip() for kind, arg, rest in acts if kind == "看书"), "")
+    if any(kind == "看书" for kind, _, _ in acts):
+        asyncio.create_task(world.guard(book_impulse(aid, book_q)))
+    sh_q = next(((arg + " " + rest).strip() for kind, arg, rest in acts if kind == "看共享"), "")
+    if any(kind == "看共享" for kind, _, _ in acts):
+        asyncio.create_task(world.guard(shared_impulse(aid, sh_q)))
+    await apply_actions(agent, ch, [a for a in acts if a[0] not in ("上网", "搜索", "查维基", "看书", "看共享")], 1)
     return acts
 
 
@@ -3433,11 +3523,54 @@ def reload_members():
     return newcomers
 
 
+_feeds_lock = asyncio.Lock()
+_feeds_last = {"weather": 0.0, "news": 0.0}
+
+
+async def feeds_tick(force=False):
+    """Refresh cached weather (Open-Meteo) and clean RSS news board when enabled and due."""
+    w_cfg = CFG.get("weather") or {}
+    n_cfg = CFG.get("news_feed") or {}
+    if not w_cfg.get("enabled") and not n_cfg.get("enabled"):
+        return {"weather": None, "news": None}
+    async with _feeds_lock:
+        now = house_now()
+        ts = time.time()
+        out = {"weather": None, "news": None}
+        changed = False
+        if w_cfg.get("enabled"):
+            gap = max(15, int(w_cfg.get("refresh_minutes", 180) or 180)) * 60
+            cached = habitat.load_weather_cache(DATA_DIR, max_age_hours=gap / 3600.0)
+            if force or (cached is None and ts - _feeds_last["weather"] >= 300) or (ts - _feeds_last["weather"] >= gap):
+                _feeds_last["weather"] = ts
+                out["weather"] = await habitat.fetch_weather(w_cfg, DATA_DIR, tz_name=CFG.get("timezone") or "Asia/Shanghai")
+                if out["weather"].get("ok"):
+                    changed = True
+        if n_cfg.get("enabled"):
+            gap = max(30, int(n_cfg.get("refresh_minutes", 180) or 180)) * 60
+            day = now.date().isoformat()
+            day_file = DATA_DIR / "news" / f"{day}.json"
+            need_today = not day_file.is_file()
+            if force or (need_today and ts - _feeds_last["news"] >= 300) or (ts - _feeds_last["news"] >= gap):
+                _feeds_last["news"] = ts
+                posted = {
+                    r[0][len("news_post:"):]
+                    for r in db.execute("SELECT k FROM kv WHERE k LIKE 'news_post:%'")
+                }
+                out["news"] = await habitat.refresh_news_board(n_cfg, DATA_DIR, now, posted_ids=posted, force=force)
+                if out["news"].get("ok") and not out["news"].get("skipped"):
+                    changed = True
+        if changed:
+            await broadcast({"type": "world"})
+        return out
+
+
 async def life_loop():
     while True:
         await asyncio.sleep(CFG.get("autonomy", {}).get("tick_seconds", 60))
         try:
             await owner_schedule_tick()
+            await feeds_tick()
             await news_tick()
             await alarm_tick()
             await poll_tick()
@@ -4718,6 +4851,8 @@ async def api_world(request: Request):
     if not owner and not guest_world():
         raise HTTPException(401, "未登录")
     return {"news": world.news_items(world.news_updates(house_now())),
+            "weather": world.weather_data(),
+            "library": habitat.list_library_books(DATA_DIR),
             "pantry": world.pantry(), "log": world.day_log(), "log_days": world.log_days(), "notes": world.notes(),
             "notes_down": world.notes_down() if owner else [dict(n, seen=True) for n in world.notes_down()],
             "notes_unseen": world.unseen_for_user() if owner else 0,
@@ -5754,8 +5889,10 @@ async def admin_resident_info(aid: str, request: Request):
         "work_job": work_jobs.get(aid),
         "commons": {
             sub: sorted(p.name for p in (c_base / sub).iterdir() if not p.name.startswith("."))[:50]
-            for sub in ("board", "shared", "projects")
+            for sub in ("board", "shared", "projects", "library")
         },
+        "library_books": habitat.list_library_books(DATA_DIR),
+        "library_progress": habitat.library_progress_map(DATA_DIR, list(AGENTS.keys())),
     }
 
 
@@ -5781,6 +5918,43 @@ async def admin_commons_file(request: Request, sub: str = "", path: str = ""):
         raise HTTPException(400, str(e))
     except FileNotFoundError as e:
         raise HTTPException(404, str(e))
+
+
+@app.post("/api/admin/library/upload")
+async def admin_library_upload(request: Request, filename: str = ""):
+    require_user(request)
+    raw = await request.body()
+    if len(raw) > 10 * 1024 * 1024:
+        raise HTTPException(400, "电子书不能超过 10MB")
+    try:
+        res = habitat.save_library_book(filename, raw, DATA_DIR)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    await broadcast({"type": "world"})
+    return {"ok": True, **res}
+
+
+@app.post("/api/admin/commons/delete")
+async def admin_commons_delete(request: Request):
+    require_user(request)
+    body = await request.json()
+    try:
+        ok = habitat.delete_commons_file(body.get("sub", ""), body.get("path", ""), DATA_DIR)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not ok:
+        raise HTTPException(404, "文件不存在")
+    await broadcast({"type": "world"})
+    return {"ok": True}
+
+
+@app.post("/api/admin/feeds/refresh")
+async def admin_feeds_refresh(request: Request):
+    require_user(request)
+    res = await feeds_tick(force=True)
+    if res.get("news") and res["news"].get("ok") and not res["news"].get("skipped"):
+        await news_tick()
+    return {"ok": True, **res}
 
 
 @app.get("/api/admin/backup")
@@ -5873,6 +6047,8 @@ async def admin_sticker_remove(request: Request):
 
 def settings_view():
     au, w = CFG.get("autonomy", {}), CFG.get("world", {})
+    wt, nf = CFG.get("weather") or {}, CFG.get("news_feed") or {}
+    cached_w = habitat.load_weather_cache(DATA_DIR)
     return {"owner_intro": CFG.get("owner_intro", ""), "owner_intro_default": OWNER_INTRO,
             "house_intro": CFG.get("house_intro", ""), "house_intro_default": HOUSE_INTRO_REAL_DEFAULT,
             "timezone": CFG.get("timezone", ""), "autonomy": bool(au.get("enabled")),
@@ -5881,6 +6057,15 @@ def settings_view():
             "guest_chat": guest_on(), "guest_world": bool(GUEST.get("world", True)),
             "sticker_chance": CFG.get("sticker_chance", 0.25), "context_messages": CFG.get("context_messages", 50),
             "think_mode": think_mode(),
+            "weather_enabled": bool(wt.get("enabled")),
+            "weather_city": wt.get("city", "西安"),
+            "weather_summary": cached_w.get("summary", "") if cached_w else "",
+            "weather_cities": list(habitat.WEATHER_CITIES.keys()),
+            "news_feed_enabled": bool(nf.get("enabled")),
+            "news_categories": nf.get("categories") or list(habitat.DEFAULT_RSS_FEEDS.keys()),
+            "news_category_labels": habitat.NEWS_CATEGORY_LABELS,
+            "news_slots": nf.get("slots") or ["09:00", "14:00", "20:00"],
+            "news_exclude_regex": nf.get("exclude_regex") if nf.get("exclude_regex") is not None else habitat.DEFAULT_NEWS_EXCLUDE_RE,
             "helper": CFG.get("memory", {}).get("summarizer", ""), "helper_now": helper_agent()["id"] if AGENTS else ""}
 
 
@@ -5912,6 +6097,49 @@ async def admin_settings_save(request: Request):
         w["enabled"] = bool(body.get("world"))
         if "life_sim" in body:
             w["life_sim"] = bool(body.get("life_sim"))
+        trigger_feeds = False
+        if "weather_enabled" in body or "weather_city" in body:
+            wt = CFG.setdefault("weather", {})
+            old_city = wt.get("city", "")
+            old_en = bool(wt.get("enabled"))
+            if "weather_enabled" in body:
+                wt["enabled"] = bool(body.get("weather_enabled"))
+            if "weather_city" in body:
+                city = str(body.get("weather_city") or "西安").strip()[:24] or "西安"
+                wt["city"] = city
+                if city in habitat.WEATHER_CITIES:
+                    lat, lon = habitat.WEATHER_CITIES[city]
+                    wt["lat"], wt["lon"] = lat, lon
+                elif city != old_city:
+                    coords = await habitat.geocode_city(city)
+                    if coords:
+                        wt["lat"], wt["lon"] = coords
+                    else:
+                        wt.pop("lat", None)
+                        wt.pop("lon", None)
+            if wt.get("enabled") and (not old_en or wt.get("city") != old_city):
+                trigger_feeds = True
+        if any(k in body for k in ("news_feed_enabled", "news_categories", "news_slots", "news_exclude_regex")):
+            nf = CFG.setdefault("news_feed", {})
+            old_en = bool(nf.get("enabled"))
+            if "news_feed_enabled" in body:
+                nf["enabled"] = bool(body.get("news_feed_enabled"))
+            if "news_categories" in body and isinstance(body.get("news_categories"), list):
+                valid_cats = [c for c in body["news_categories"] if c in habitat.DEFAULT_RSS_FEEDS]
+                if valid_cats:
+                    nf["categories"] = valid_cats
+            if "news_slots" in body:
+                raw_sl = body["news_slots"]
+                if isinstance(raw_sl, str):
+                    raw_sl = [x.strip() for x in re.split(r"[,，\s]+", raw_sl) if x.strip()]
+                if isinstance(raw_sl, list):
+                    valid_sl = [s for s in raw_sl if re.fullmatch(r"[0-2][0-9]:[0-5][0-9]", str(s))][:3]
+                    if valid_sl:
+                        nf["slots"] = valid_sl
+            if "news_exclude_regex" in body:
+                nf["exclude_regex"] = str(body.get("news_exclude_regex") or "").strip()[:300]
+            if nf.get("enabled") and not old_en:
+                trigger_feeds = True
         GUEST["chat"], GUEST["world"] = bool(body.get("guest_chat")), bool(body.get("guest_world"))
         CFG["sticker_chance"] = clean_number(body.get("sticker_chance"), 0, 1, 0.25)
         CFG["context_messages"] = clean_number(body.get("context_messages"), 6, 200, 50, whole=True)
@@ -5926,6 +6154,8 @@ async def admin_settings_save(request: Request):
         else:
             CFG.get("memory", {}).pop("summarizer", None)
         save_config()
+    if trigger_feeds:
+        asyncio.create_task(feeds_tick(force=True))
     await push_house(force=True)
     return settings_view()
 
