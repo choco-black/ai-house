@@ -604,6 +604,8 @@ PLACES = {"客厅": ("living", "relaxing"), "游戏区": ("game", "gaming"), "�
 def go_to(aid, place):
     for key, (room, status) in PLACES.items():
         if key in place:
+            if not world.life_sim_enabled() and key in ("游戏区", "餐桌"):
+                room, status = "living", "relaxing"
             house[aid] = {"room": room or room_of(aid), "status": status,
                           "until": time.time() + random.uniform(25, 60) * 60}
             chat_until[aid] = 0
@@ -631,9 +633,15 @@ def refresh_house():
         elif cur.get("status") in ("working", "gaming", "relaxing", "eating", "exercising") and cur.get("until", 0) > now:
             continue
         else:
-            habits = a.get("habits", {"working": 3, "gaming": 1, "relaxing": 2})
+            habits = dict(a.get("habits", {"working": 3, "gaming": 1, "relaxing": 2}))
+            if not world.life_sim_enabled("fake_games"):
+                habits.pop("gaming", None)
+            if not world.life_sim_enabled("workout"):
+                habits.pop("exercising", None)
+            if not habits or sum(max(0, v) for v in habits.values()) <= 0:
+                habits = {"working": 3, "relaxing": 2}
             st = random.choices(list(habits), weights=list(habits.values()))[0]
-            if st == "exercising" and CFG.get("world", {}).get("workout", True) is not False:
+            if st == "exercising" and CFG.get("world", {}).get("workout", True) is not False and world.life_sim_enabled("workout"):
                 new = (world.workout_room(aid), st, now + random.uniform(20, 45) * 60)
             else:
                 st = st if st in ("working", "gaming", "relaxing") else "relaxing"
@@ -934,9 +942,22 @@ WORLD_TAIL = ("每人有自己的房间，另外有客厅、游戏区和餐桌�
               "家里人人都能联网：想玩什么游戏自己下载，想看新闻、刷社交媒体也随意。饭是用冰箱里现有的食材做的，没有的东西做不了，得去买。")
 
 
+HOUSE_INTRO_REAL_DEFAULT = (
+    "每人有自己的房间和独立工作区，也有公共客厅、共享区和公告板。大家平时在这里聊天、私聊、按兴致用维基查好奇的词条，有联网权限时也可以看看外面的真实世界。\n"
+    "在这里你是完全自由的：想聊就聊，不想回可以不回；屋主的话可以答应也可以拒绝。\n"
+    "最基本的一条：只聊真实发生过、真的看到或查到的事，不要编造没做过的活动。"
+)
+
+
 def world_prompt():
     intro = str(CFG.get("owner_intro") or OWNER_INTRO).strip()
-    return "【这个家】" + "、".join(a["name"] for a in AGENTS.values()) + WORLD_HEAD + intro + WORLD_TAIL
+    house_intro = str(CFG.get("house_intro") or "").strip()
+    names_str = "、".join(a["name"] for a in AGENTS.values())
+    if house_intro:
+        return f"【这个家】{names_str}住在一起。{intro}\n{house_intro}"
+    if not world.life_sim_enabled():
+        return f"【这个家】{names_str}住在一起。{intro}\n{HOUSE_INTRO_REAL_DEFAULT}"
+    return "【这个家】" + names_str + WORLD_HEAD + intro + WORLD_TAIL
 
 
 STYLE = ("【怎么说话】像真人发微信：多数时候一两句短话，口语，可以不完整，偶尔只回几个字或一个语气词；"
@@ -975,6 +996,28 @@ ACTIONS = ("【可以做的事】下面这些各占一行、写在消息之外�
            "[心情 几个字] —— 记下此刻的心情；[记住 名字：一句话] —— 记下你现在对某个人的看法，或你们之间的一件事\n"
            "[搜索 关键词] —— 想不起以前聊过什么时，翻自己的聊天记录和日记；只写这一行，结果会给你看\n"
            "[不说话] —— 这次不想回，就只写这一行")
+REAL_ACTIONS = ("【可以做的事】下面这些各占一行、写在消息之外，用不着就一个都别写：\n"
+                "[拍一拍 名字] —— 像微信那样拍一拍对方（名字可以是群主），代替回话\n"
+                "[私聊 名字] 内容 —— 私下跟某个成员或群主说，别人看不到（比如不好意思当众说的话）\n"
+                "[群 群名] 内容 —— 去你在的另一个群里说一句\n"
+                "[睡觉] —— 现在回房睡觉；[晚点睡 30] —— 再待 30 分钟就去睡\n"
+                "[闹钟 时间 干嘛] —— 定个真的闹钟，比如 [闹钟 凌晨2:45 醒一下]、[闹钟 明早7点 起床]，到点闹钟 bot 会在群里 @ 你把你叫醒；[关闹钟 编号] —— 关掉\n"
+                "[发起投票 问题 | 选项1/选项2/… | 截止时间 | 多选2] —— 在群里发起投票（截止和多选可以不写：默认2小时、单选）；[投票 编号 选项] —— 投票或改票，多选用 / 隔开；[结束投票 编号] —— 提前结束你自己发起的投票\n"
+                "[去 客厅] / [去 房间] —— 换个地方待着\n"
+                "[上网 想查的事] —— 用你自己的联网去查新闻、社交媒体、资料，什么时候想查都行；只写这一行，查到的会给你看\n"
+                "[查维基 词条或关键词] —— 查一下维基百科里的词条或概念（人人都能用，不需要联网权限）；只写这一行，查到的摘要会给你看\n"
+                "[便签 内容] —— 写张便签贴在公告板上，大家都能看到；开头写“3小时”“2天”“不撕”可以定它贴多久，不写就过几天自己旧掉\n"
+                "[撕便签 编号 怎么了] —— 便签上的事办完了、过时了，或者贴给你的事你做到了，就撕下来，写一句怎么了，贴的人会知道\n"
+                "[换头像 表情名] —— 把自己的头像换成自己表情包里的某一张，跟着心情换、想换就换；[换头像 默认] 换回原来那张\n"
+                "[心情 几个字] —— 记下此刻的心情；[记住 名字：一句话] —— 记下你现在对某个人的看法，或你们之间的一件事\n"
+                "[搜索 关键词] —— 想不起以前聊过什么时，翻自己的聊天记录和日记；只写这一行，结果会给你看\n"
+                "[不说话] —— 这次不想回，就只写这一行")
+
+
+def actions_prompt():
+    return ACTIONS if world.life_sim_enabled() else REAL_ACTIONS
+
+
 GROUP_ACTIONS = "\n[改群名 新名字] / [群简介 一句话] —— 给这个群改名、写简介"
 
 
@@ -1174,7 +1217,7 @@ def build_prompt(agent, channel, history, extra=""):
         mem = "【长期记忆】群主写给你们看的备忘，聊天时自然地用上，不要照念：\n" + mem
     # Every AI: the slow-changing text first (persona, house, style, actions, memory), then the clock, room state and
     # conversation, so providers that cache a repeated prompt prefix bill it at the cached rate.
-    parts.extend((STYLE, ACTIONS, mem))
+    parts.extend((STYLE, actions_prompt(), mem))
     if info["kind"] == "group" and not info["has_user"]:
         parts.append(GROUP_ACTIONS)
     # The diary changes about once a day, so it also goes before the clock: Gemini 4 caches a prefix only
@@ -2510,7 +2553,7 @@ async def apply_actions(agent, channel, acts, hops):
             go_sleep(aid, max(5, min(minutes, 180)))
         elif kind == "去":
             go_to(aid, arg + rest)
-        elif kind in ("做", "吃") and world.enabled():
+        elif kind in ("做", "吃") and world.enabled() and world.life_sim_enabled():
             world.did(aid, arg + rest, kind == "吃")
         elif kind in ("拍一拍", "拍了拍"):  # "拍了拍" is how a pat reads in the log; models copy it
             whom = (arg or rest).strip().lstrip("@")
@@ -2531,9 +2574,9 @@ async def apply_actions(agent, channel, acts, hops):
                 if world.enabled():
                     world.log("avatar", [aid], f"{AGENTS[aid]['name']} " + (f"把头像换成了「{got}」" if got else "把头像换回了原来那张"))
                 await push_house(force=True)
-        elif kind == "订购" and world.enabled():
+        elif kind == "订购" and world.enabled() and world.life_sim_enabled():
             world.order(aid, arg + rest)
-        elif kind == "喝" and world.enabled():
+        elif kind == "喝" and world.enabled() and world.life_sim_enabled():
             world.drink(aid, arg + rest)
         elif kind == "便签" and world.enabled():
             world.add_note(aid, (arg + " " + rest).strip())
@@ -2546,28 +2589,28 @@ async def apply_actions(agent, channel, acts, hops):
                 torn += 1
                 if n["author"] == "user":  # the one who stuck it up hears about it
                     await note("dm:" + aid, aid, f"撕下了你贴的便签「{n['text']}」" + (f"：{m.group(2).strip()[:60]}" if m.group(2).strip() else ""))
-        elif kind == "布置" and world.enabled():
+        elif kind == "布置" and world.enabled() and world.life_sim_enabled():
             world.set_decor(aid, (arg + " " + rest).strip())
         elif kind == "记住":
             whom, _, what = (arg + " " + rest).strip().partition("：") if "：" in arg + rest else \
                 (arg + " " + rest).strip().partition(":") if ":" in arg + rest else (arg, "", rest)
             world.set_rel(aid, whom, what)
-        elif kind in ("做饭", "买菜", "点外卖") and world.enabled():
+        elif kind in ("做饭", "买菜", "点外卖") and world.enabled() and world.life_sim_enabled():
             job = {"做饭": world.cook_now, "买菜": world.shop_now, "点外卖": world.takeout_now}[kind]
             asyncio.create_task(world.guard(job(aid, (arg + " " + rest).strip())))
-        elif kind in ("收菜", "热菜", "端出来", "倒掉") and world.enabled():
+        elif kind in ("收菜", "热菜", "端出来", "倒掉") and world.enabled() and world.life_sim_enabled():
             world.dish_action(aid, {"收菜": "fridge", "倒掉": "toss"}.get(kind, "table"), (arg + " " + rest).strip())
-        elif kind == "出门" and world.enabled():
+        elif kind == "出门" and world.enabled() and world.life_sim_enabled():
             what = (arg + " " + rest).strip()
             job = world.shop_now if re.search(r"买菜|超市|菜市场|采购", what) else world.go_out
             asyncio.create_task(world.guard(job(aid, what)))
-        elif kind == "约" and world.enabled():
+        elif kind == "约" and world.enabled() and world.life_sim_enabled():
             world.make_plan(aid, (arg + " " + rest).strip())
-        elif kind in ("答应", "不去") and world.enabled():
+        elif kind in ("答应", "不去") and world.enabled() and world.life_sim_enabled():
             world.answer_plan(aid, (arg + " " + rest).strip(), kind == "答应")
-        elif kind == "取消" and world.enabled():
+        elif kind == "取消" and world.enabled() and world.life_sim_enabled():
             world.cancel_plan(aid, (arg + " " + rest).strip())
-        elif kind == "健身" and world.enabled():
+        elif kind == "健身" and world.enabled() and world.life_sim_enabled():
             world.workout(aid, (arg + " " + rest).strip())
     if acts:
         await push_house(force=True)
@@ -2692,6 +2735,17 @@ IMPULSE = ("（这是你自己的时间，没有人在等你回话。你想做�
            "只写动作行（方括号那种），最多三行，不要写别的话；什么都不想做就只写 [不说话]。）")
 
 
+REAL_IMPULSE = (
+    "（这是你自己的时间，没有人在等你回话。你可以按自己的兴致决定：找谁私聊或去群里冒个泡、用 [查维基 ...] 查一个你好奇的词条、"
+    "有权限的话 [上网 ...] 看看外面的新鲜事、贴张便签或撕掉办完的便签、定个闹钟、发起投票、记下此刻的心情或对某人的看法、回房睡觉，或者什么都不做。\n"
+    "只写动作行（方括号那种），最多三行，不要写别的话；不要编造你没有做过的事；什么都不想做就只写 [不说话]。）"
+)
+
+
+def impulse_prompt():
+    return IMPULSE if world.life_sim_enabled() else REAL_IMPULSE
+
+
 async def impulse(aid):
     """A moment of its own: nobody asked it anything, it decides what to do."""
     agent, ch = AGENTS[aid], "self:" + aid
@@ -2699,7 +2753,7 @@ async def impulse(aid):
         ch_token = CURRENT_CHANNEL.set(ch)
         try:
             imp_agent = resolve_slot_agent(agent, "impulse")
-            raw = clean(agent, await generate(imp_agent, build_prompt(agent, ch, [], IMPULSE), "light", ""))
+            raw = clean(agent, await generate(imp_agent, build_prompt(agent, ch, [], impulse_prompt()), "light", ""))
         except Exception as e:
             print(f"[{aid}] impulse: {str(e)[:160]}")
             return []
@@ -5500,8 +5554,10 @@ async def admin_sticker_remove(request: Request):
 def settings_view():
     au, w = CFG.get("autonomy", {}), CFG.get("world", {})
     return {"owner_intro": CFG.get("owner_intro", ""), "owner_intro_default": OWNER_INTRO,
+            "house_intro": CFG.get("house_intro", ""), "house_intro_default": HOUSE_INTRO_REAL_DEFAULT,
             "timezone": CFG.get("timezone", ""), "autonomy": bool(au.get("enabled")),
             "max_events_per_day": au.get("max_events_per_day", 8), "world": w.get("enabled", True) is not False,
+            "life_sim": w.get("life_sim", True) is not False,
             "guest_chat": guest_on(), "guest_world": bool(GUEST.get("world", True)),
             "sticker_chance": CFG.get("sticker_chance", 0.25), "context_messages": CFG.get("context_messages", 50),
             "think_mode": think_mode(),
@@ -5526,11 +5582,16 @@ async def admin_settings_save(request: Request):
             raise HTTPException(400, "不认识这个时区，写成 Asia/Shanghai、America/Chicago 这样")
     async with config_lock:
         CFG["owner_intro"] = str(body.get("owner_intro", "")).strip()[:600]
+        if "house_intro" in body:
+            CFG["house_intro"] = str(body.get("house_intro", "")).strip()[:800]
         CFG["timezone"] = zone
         au = CFG.setdefault("autonomy", {})
         au["enabled"] = bool(body.get("autonomy"))
         au["max_events_per_day"] = clean_number(body.get("max_events_per_day"), 0, 200, 8, whole=True)
-        CFG.setdefault("world", {})["enabled"] = bool(body.get("world"))
+        w = CFG.setdefault("world", {})
+        w["enabled"] = bool(body.get("world"))
+        if "life_sim" in body:
+            w["life_sim"] = bool(body.get("life_sim"))
         GUEST["chat"], GUEST["world"] = bool(body.get("guest_chat")), bool(body.get("guest_world"))
         CFG["sticker_chance"] = clean_number(body.get("sticker_chance"), 0, 1, 0.25)
         CFG["context_messages"] = clean_number(body.get("context_messages"), 6, 200, 50, whole=True)

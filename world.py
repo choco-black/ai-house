@@ -140,6 +140,20 @@ def can_talk_id(aid):
     return aid in S.AGENTS and S.can_talk(S.AGENTS[aid])
 
 
+FAKE_LOG_KINDS = {"meal", "shop", "snack", "game", "workout", "outing", "plan", "order"}
+
+
+def life_sim_enabled(feature=None):
+    cfg = S.CFG.get("world", {})
+    if cfg.get("life_sim", True) is False:
+        return False
+    if feature is None:
+        return True
+    if feature == "outings":
+        return bool((cfg.get("outings") or {}).get("enabled", True))
+    return cfg.get(feature, True) is not False
+
+
 def life_active(aid):
     return aid in S.AGENTS and (not S.CFG.get("world", {}).get("skip_unready_life", False) or S.can_talk(S.AGENTS[aid]))
 
@@ -291,6 +305,8 @@ def order(aid, what):
 
 
 def deliveries():
+    if not life_sim_enabled("deliveries"):
+        return
     pending, now = json.loads(S.kv_get("deliveries") or "[]"), time.time()
     for d in [d for d in pending if d["due"] <= now]:
         S.db.execute("INSERT OR IGNORE INTO things VALUES(?,?,?,?)", (d["name"], d["place"], d["by"], now))
@@ -356,14 +372,16 @@ def tick_energy():
     now = time.time()
     hours = min((now - _energy_at[0]) / 3600, 0.5) if _energy_at[0] else 0
     _energy_at[0] = now
+    sim = life_sim_enabled()
     for aid in S.AGENTS:
         if not life_active(aid):
             continue
         e, st = energy.get(aid, 70.0), S.house.get(aid, {}).get("status")
         e += hours * (12 if st == "sleeping" else {"working": -6, "gaming": -5, "shopping": -6, "outing": -6, "exercising": -12,
                                                      "unwell": 0}.get(st, -4))
-        energy[aid] = max(0.0, min(100.0, e))
-        if energy[aid] <= 2 and st != "sleeping" and S.away.get(aid, 0) < now and not S.asleep(aid):
+        floor = 0.0 if sim else 20.0
+        energy[aid] = max(floor, min(100.0, e))
+        if sim and energy[aid] <= 2 and st != "sleeping" and S.away.get(aid, 0) < now and not S.asleep(aid):
             S.go_sleep(aid)
             log("sleep", [aid], f"{S.AGENTS[aid]['name']}撑不住，回房倒头就睡了。")
     S.kv_set("energy", json.dumps({k: round(v, 1) for k, v in energy.items()}))
@@ -399,30 +417,33 @@ def mind(aid):
     """What an AI knows about itself right now: mood, energy, its room, what it thinks of the others."""
     if not enabled():
         return ""
+    sim = life_sim_enabled()
     lines = [f"精力：{energy_word(energy.get(aid, 70))}。" + (f"心情：{mood(aid)}。" if mood(aid) else "")]
-    c = cooking()
-    if c and aid in c["cooks"]:
-        left = max(1, round((c["until"] - time.time()) / 60))
-        lines.append(f"你自己正在厨房做{'、'.join(c['dishes'])}，用着{'、'.join(c['tools'])}，大约还要 {left} 分钟才好。锅已经在火上了，不用再写 [做饭]。")
-    o = outing_of(aid)
-    if o:
-        mates = [p for p in o["people"] if p != aid]
-        lines.append(f"你现在在外面{OUT[o['kind']][1]}" + (f"，和{names(mates)}一起" if mates else "") + f"，大约 {clock(o['until'])} 回来。"
-                     "家里的事你只能从手机上知道。")
-    if unwell(aid):
-        lines.append("你肚子不太舒服，在房间躺着。")
-    elif time.time() - float(S.kv_get("worked_out:" + aid) or 0) < 3 * 3600:
-        lines.append("你今天刚练过，有点饿。")
+    if sim:
+        c = cooking()
+        if c and aid in c["cooks"]:
+            left = max(1, round((c["until"] - time.time()) / 60))
+            lines.append(f"你自己正在厨房做{'、'.join(c['dishes'])}，用着{'、'.join(c['tools'])}，大约还要 {left} 分钟才好。锅已经在火上了，不用再写 [做饭]。")
+        o = outing_of(aid)
+        if o:
+            mates = [p for p in o["people"] if p != aid]
+            lines.append(f"你现在在外面{OUT[o['kind']][1]}" + (f"，和{names(mates)}一起" if mates else "") + f"，大约 {clock(o['until'])} 回来。"
+                         "家里的事你只能从手机上知道。")
+        if unwell(aid):
+            lines.append("你肚子不太舒服，在房间躺着。")
+        elif time.time() - float(S.kv_get("worked_out:" + aid) or 0) < 3 * 3600:
+            lines.append("你今天刚练过，有点饿。")
     clocks = alarms(aid)
     if clocks:
         lines.append("你定的闹钟：" + "；".join(f"#{a['id']} {when_text(a['at'])} {a['what']}" for a in clocks))
-    mine = [p for p in plans() if p["by"] == aid or aid in p["invited"] + p["yes"] + p["no"]]
-    if mine:
-        lines.append("和你有关的约：" + "；".join(plan_line(p, aid) for p in mine[:3]))
+    if sim:
+        mine = [p for p in plans() if p["by"] == aid or aid in p["invited"] + p["yes"] + p["no"]]
+        if mine:
+            lines.append("和你有关的约：" + "；".join(plan_line(p, aid) for p in mine[:3]))
     heard = heard_news(aid)
     if heard:
         lines.append("你知道的事：" + "；".join(heard))
-    if decor(aid):
+    if sim and decor(aid):
         lines.append(f"你的房间：{decor(aid)}。")
     news = note_news(aid)
     if news:
@@ -613,6 +634,17 @@ def brief():
     if not enabled():
         return ""
     tz = S.house_now().tzinfo
+    if not life_sim_enabled():
+        rows = [r for r in recent_log(30, day_start()) if r.get("kind") not in FAKE_LOG_KINDS][-7:]
+        lines = [f"{S.datetime.fromtimestamp(r['ts'], tz).strftime('%H:%M')} {r['text']}" for r in rows]
+        out = "【小屋今天】" + ("\n" + "\n".join(lines) if lines else "还没什么特别动态。")
+        board = news_updates(S.house_now())
+        out += paper_text() if board is None else news_text(board)
+        stuck = notes()[-8:]
+        if stuck:
+            out += ("\n公告板上的便签（办完了、过时了，或者贴给你的事你做到了，就撕下来）：\n"
+                    + "\n".join(note_line(n) for n in stuck))
+        return out
     rows = recent_log(7, day_start())
     lines = [f"{S.datetime.fromtimestamp(r['ts'], tz).strftime('%H:%M')} {r['text']}" for r in rows]
     out = "【家里今天】" + ("\n" + "\n".join(lines) if lines else "还没什么事。") + f"\n冰箱和柜子里有：{pantry_text()}。"
@@ -1454,6 +1486,8 @@ def items_of(lst):
 
 
 async def outing_tick():
+    if not life_sim_enabled("outings"):
+        return
     lst, now, keep = outings(), time.time(), []
     for o in lst:
         label, people = OUT[o["kind"]][1], [p for p in o["people"] if p in S.AGENTS]
@@ -1765,6 +1799,8 @@ ALARM_GUIDANCE = ("（这是闹钟 bot 发的：上面被 @ 的人，你自己�
 
 
 async def plans_tick():
+    if not life_sim_enabled("outings"):
+        return
     now = time.time()
     for p in plans():
         if p["at"] > now:
@@ -1813,6 +1849,8 @@ async def plans_tick():
 
 async def maybe_propose():
     """At the weekend, if nothing is planned, someone asks the group what they want to do."""
+    if not life_sim_enabled("outings"):
+        return
     oc, now = ocfg(), S.house_now()
     weekend, h, day = now.weekday() >= 5, now.hour + now.minute / 60, now.strftime("%Y-%m-%d")
     if not oc.get("enabled", True) or not (oc.get("weekend_propose", True) if weekend else oc.get("weekday_propose", False)):
@@ -1871,6 +1909,8 @@ def workout(aid, text=""):
 
 def maybe_workout():
     """A workout from her habits gets one line in the log, in her own style."""
+    if not life_sim_enabled("workout"):
+        return
     for aid, st in S.house.items():
         if not life_active(aid) or st.get("status") != "exercising" or _worked.get(aid) == st.get("until") or aid not in S.AGENTS:
             continue
@@ -2011,6 +2051,8 @@ def kitchen_text():
 
 
 async def finish_cooking():
+    if not life_sim_enabled("meals"):
+        return
     c = cooking()
     if not c or time.time() < c["until"]:
         return
@@ -2068,6 +2110,8 @@ async def scheduled_meal(meal, eaters):
 
 
 async def maybe_meal():
+    if not life_sim_enabled("meals"):
+        return
     now = S.house_now()
     h, day = now.hour + now.minute / 60, now.strftime("%Y-%m-%d")
     for meal, start, end in MEALS:
@@ -2204,6 +2248,8 @@ async def shop_now(aid, hint):
 
 # ---------------------------------------------------------------- grocery runs
 async def maybe_shopping():
+    if not life_sim_enabled("shopping"):
+        return
     now, ts = S.house_now(), time.time()
     state = json.loads(S.kv_get("shop_state") or "{}")
     if state.get("phase") == "out":
@@ -2264,6 +2310,8 @@ async def maybe_shopping():
 
 # ---------------------------------------------------------------- snacks and small things
 def maybe_snack():
+    if not life_sim_enabled("snacks"):
+        return
     now = S.house_now()
     h, night = now.hour + now.minute / 60, (now - timedelta(hours=12)).strftime("%Y-%m-%d")
     for aid, (start, end, chance, item, qty, text) in S.CFG.get("world", {}).get("snacks", SNACKS).items():
@@ -2295,6 +2343,8 @@ async def snack(aid, item, qty, text, delay):
 def maybe_game():
     """One line per change: a new download, a co-op invite, a switch of game; at most one line per AI in two hours.
     They mostly keep playing what they played last time."""
+    if not life_sim_enabled("fake_games"):
+        return
     for aid, st in S.house.items():
         if not life_active(aid) or st.get("status") != "gaming" or _gaming.get(aid) == st.get("until"):
             continue
@@ -2395,6 +2445,8 @@ def did(aid, what, eating=False):
 
 def sleep_change(aid, asleep_now):
     log("sleep", [aid], f"{S.AGENTS[aid]['name']}{'睡了' if asleep_now else '起床了'}。")
+    if not life_sim_enabled("meals"):
+        return
     try:
         bedtime_tidy(aid) if asleep_now else morning_table(aid)
     except Exception as e:
@@ -2462,7 +2514,8 @@ async def tick():
     await outing_tick()
     await plans_tick()
     await maybe_propose()
-    tidy_up()
+    if life_sim_enabled("meals"):
+        tidy_up()
     maybe_snack()
     maybe_game()
     maybe_workout()

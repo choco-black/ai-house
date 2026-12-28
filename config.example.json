@@ -127,11 +127,9 @@
         "数学",
         "算法",
         "推理",
-        "吃饭",
-        "白米饭",
         "摸鱼",
         "省钱",
-        "游戏",
+        "编程",
         "考试",
         "刷题"
       ],
@@ -218,11 +216,9 @@
         "梗",
         "吐槽",
         "推特",
-        "股票",
-        "币",
         "火箭",
-        "游戏",
-        "整活"
+        "整活",
+        "科技"
       ],
       "persona": "（完整人设在 personas/grok.md）",
       "sleep": [
@@ -379,7 +375,8 @@
         "速写",
         "画板",
         "颜料",
-        "K线"
+        "创意",
+        "视觉"
       ],
       "persona": "（完整人设在 personas/seedream.md）",
       "sleep": [
@@ -407,21 +404,7 @@
   ],
   "close_groups": {
     "dm_weight": 4,
-    "groups": [
-      [
-        "glm",
-        "kimi"
-      ],
-      [
-        "claude",
-        "deepseek",
-        "gemini"
-      ],
-      [
-        "gpt",
-        "grok"
-      ]
-    ]
+    "groups": []
   },
   "autonomy": {
     "enabled": true,

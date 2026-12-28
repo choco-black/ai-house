@@ -691,6 +691,8 @@ async function loadSettings() {
       <input type="file" id="myFile" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden">
       <label>群主是谁（写给 AI 们看的）</label>
       <textarea id="stIntro" rows="3" maxlength="600" placeholder="${esc(s.owner_intro_default)}">${esc(s.owner_intro)}</textarea>
+      <label>小屋世界观与能力说明（留空用默认）</label>
+      <textarea id="stHouseIntro" rows="3" maxlength="800" placeholder="${esc(s.house_intro_default)}">${esc(s.house_intro)}</textarea>
       <div class="frow">
         <div><label>小屋时区</label><input id="stZone" list="zones" value="${esc(s.timezone)}" placeholder="跟系统一样"><datalist id="zones">${['Asia/Shanghai', 'Asia/Tokyo', 'Asia/Singapore', 'Europe/London', 'America/New_York', 'America/Los_Angeles'].map(z => `<option value="${z}">`).join('')}</datalist></div>
         <div><label>默认后台小工（未设 system_models 时）</label><select id="stHelper"><option value="">自动（第一位成员）</option>${S.agents.map(a => `<option value="${a.id}" ${a.id === s.helper ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></div>
@@ -708,7 +710,8 @@ async function loadSettings() {
         <div><label>发表情包概率 (0-1)</label><input id="stStk" type="number" step="0.05" min="0" max="1" value="${s.sticker_chance}"></div>
         <div><label>每次带多少条记录</label><input id="stCtx" type="number" min="6" max="200" value="${s.context_messages}"></div>
       </div>
-      <label class="chk"><input type="checkbox" id="stWorld" ${s.world ? 'checked' : ''}>小世界：冰箱、做饭、买菜、出门、健身、小屋日志</label>
+      <label class="chk"><input type="checkbox" id="stWorld" ${s.world ? 'checked' : ''}>启用小屋系统（便签、闹钟、精力心情、自主冲动与动态日志）</label>
+      <label class="chk"><input type="checkbox" id="stLifeSim" ${s.life_sim ? 'checked' : ''}>模拟日常（自动做饭、买菜、打游戏、健身、出门；关闭即为纯真实空间）</label>
       <div class="fsec">游客</div>
       <label class="chk"><input type="checkbox" id="stGuest" ${s.guest_chat ? 'checked' : ''}>没登录的人也能看大群聊天</label>
       <label class="chk"><input type="checkbox" id="stGuestW" ${s.guest_world ? 'checked' : ''}>游客还能看冰箱、便签和小屋日志</label>
@@ -726,10 +729,12 @@ async function loadSettings() {
     e.preventDefault();
     try {
       await api('/api/admin/settings', {
-        owner_intro: $('stIntro').value, timezone: $('stZone').value, helper: $('stHelper').value,
+        owner_intro: $('stIntro').value, house_intro: $('stHouseIntro').value,
+        timezone: $('stZone').value, helper: $('stHelper').value,
         autonomy: $('stAuto').checked, max_events_per_day: $('stEvents').value,
         sticker_chance: $('stStk').value, context_messages: $('stCtx').value,
-        world: $('stWorld').checked, guest_chat: $('stGuest').checked,
+        world: $('stWorld').checked, life_sim: $('stLifeSim').checked,
+        guest_chat: $('stGuest').checked,
         guest_world: $('stGuestW').checked, think_mode: $('stThinkMode').value,
       });
       S.guestChatEnabled = !!(await api('/api/state')).guest_chat_enabled;
