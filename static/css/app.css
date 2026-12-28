@@ -936,6 +936,7 @@ button.pawn:hover { background: var(--hover); }
 .rt { font-size: 11px; border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
 .rt.ok { background: var(--ok-soft); color: var(--ok); }
 .rt.no { background: var(--warn-soft); color: var(--warn); }
+.rt.cool { background: rgba(245, 158, 11, 0.16); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.32); }
 .rt.demo { background: var(--hover); color: var(--mute); }
 
 .mgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }

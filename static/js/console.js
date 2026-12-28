@@ -70,17 +70,22 @@ async function loadRoutes() {
 
   const sysHtml = (data.system_roles || [])
     .map(role => {
-      const cur = (data.system_models || {})[role] || '';
       const res = (data.system_resolved || {})[role] || {};
+      const refs = Array.isArray(res.refs) && res.refs.length ? res.refs : ((data.system_models || {})[role] ? [(data.system_models || {})[role]].flat() : []);
+      const cur = refs[0] || '';
+      const fb = refs[1] || '';
       const h = res.health || {};
       const note = res.mode === 'route'
-        ? `<span class="${h.ready ? 'ok' : 'danger'}">${h.ready ? '✓ 已绑定线路' : '✗ ' + esc(h.reason || '不可用')}</span>`
+        ? `<span class="${h.ready ? 'ok' : 'danger'}">${h.ready ? (h.reason ? esc(h.reason) : '✓ 已绑定线路') : '✗ ' + esc(h.reason || '不可用')}</span>`
         : res.mode === 'fallback_agent'
         ? `当前回退至居民：<b>${esc(nameOf(res.agent_id))}</b>`
         : '未配置';
+      const fbOpts = `<option value="">— 无备用 —</option>` +
+        routes.map(r => `<option value="${esc(r.id)}" ${r.id === fb ? 'selected' : ''}>${esc(r.name)} (${esc(r.id)})</option>`).join('');
       return `<div class="sys-item">
         <label>${esc(SYS_ROLE_LABELS[role] || role)}</label>
         <select data-sys-role="${esc(role)}">${routeOpts(cur)}</select>
+        <select data-sys-fallback="${esc(role)}" style="margin-top:6px" title="主线路失败或限额冷却时自动切换">${fbOpts}</select>
         <div class="hint">${note}</div>
       </div>`;
     })
@@ -91,6 +96,8 @@ async function loadRoutes() {
       const h = r.health || {};
       const badge = r.provider === 'mock'
         ? '<span class="rt demo">演示模式</span>'
+        : h.cooling_down
+        ? `<span class="rt cool" title="${esc(h.reason || '')}">⏳ 冷却中</span>`
         : h.ready
         ? '<span class="rt ok">✓ 就绪</span>'
         : `<span class="rt no" title="${esc(h.reason || '')}">✗ ${esc(h.reason || '不可用')}</span>`;
@@ -99,12 +106,13 @@ async function loadRoutes() {
       const hasTools = (r.capabilities || []).includes('tools');
       return `<div class="rcard">
         <div class="rcard-head"><div><b>${esc(r.name)}</b><small>${esc(r.id)} · ${esc(r.provider)}</small></div>${badge}</div>
-        <div class="rcard-meta">模型：<code>${esc(modelShow)}</code>${r.effort ? ` · effort: <code>${esc(String(r.effort))}</code>` : ''}</div>
+        <div class="rcard-meta">模型：<code>${esc(modelShow)}</code>${r.effort ? ` · effort: <code>${esc(String(r.effort))}</code>` : ''}${r.cooldown_s ? ` · 冷却: <code>${esc(String(r.cooldown_s))}s</code>` : ''}</div>
         <div class="rcard-caps">${caps}</div>
         <div class="rcard-acts">
           <button type="button" class="ghost" data-redit="${esc(r.id)}">编辑</button>
           <button type="button" class="ghost" data-rtest="${esc(r.id)}" data-rmode="chat">测聊天</button>
           ${hasTools ? `<button type="button" class="ghost" data-rtest="${esc(r.id)}" data-rmode="work">测工作</button>` : ''}
+          ${h.cooling_down ? `<button type="button" class="ghost" data-rclear="${esc(r.id)}">解除冷却</button>` : ''}
           <button type="button" class="ghost danger" data-rdel="${esc(r.id)}">删除</button>
         </div>
         <div class="hint" id="rres_${esc(r.id)}"></div>
@@ -131,7 +139,14 @@ async function loadRoutes() {
 
   $('saveSysModels').onclick = async () => {
     const body = {};
-    $('pane_routes').querySelectorAll('[data-sys-role]').forEach(sel => { body[sel.dataset.sysRole] = sel.value; });
+    $('pane_routes').querySelectorAll('[data-sys-role]').forEach(sel => {
+      const role = sel.dataset.sysRole;
+      const primary = sel.value;
+      const fbSel = $('pane_routes').querySelector(`[data-sys-fallback="${role}"]`);
+      const backup = fbSel ? fbSel.value : '';
+      if (primary && backup && backup !== primary) body[role] = [primary, backup];
+      else body[role] = primary || backup || '';
+    });
     try {
       await api('/api/admin/system_models', body);
       $('sysModelsMsg').className = 'err ok';
@@ -145,6 +160,18 @@ async function loadRoutes() {
   $('addRouteBtn').onclick = () => routeDialog(null);
   $('pane_routes').querySelectorAll('[data-redit]').forEach(b => {
     b.onclick = () => routeDialog(data.routes[b.dataset.redit]);
+  });
+  $('pane_routes').querySelectorAll('[data-rclear]').forEach(b => {
+    b.onclick = async () => {
+      const rid = b.dataset.rclear;
+      try {
+        await api('/api/admin/cooldown/clear', { route_id: rid });
+        loadRoutes();
+      } catch (err) {
+        const out = $('rres_' + rid);
+        if (out) { out.className = 'hint danger'; out.textContent = '✗ ' + err.message; }
+      }
+    };
   });
   $('pane_routes').querySelectorAll('[data-rtest]').forEach(b => {
     b.onclick = async () => {
@@ -222,6 +249,7 @@ function routeDialog(r) {
         <div><label>max_tokens</label><input id="rfMax" type="number" min="200" max="64000" value="${r.max_tokens ?? ''}"></div>
         <div><label>temperature</label><input id="rfTemp" type="number" step="0.1" min="0" max="2" value="${r.temperature ?? ''}"></div>
         <div><label>timeout (秒)</label><input id="rfTimeout" type="number" min="10" max="900" value="${r.timeout ?? ''}"></div>
+        <div><label>失败冷却秒数 cooldown_s</label><input id="rfCooldown" type="number" min="10" max="43200" placeholder="留空按默认" value="${r.cooldown_s ?? ''}"></div>
       </div>
       <label>说明</label><input id="rfDesc" value="${esc(r.description || '')}">
       <label>Session 请求头（可选，如 CommandCode-Session-Id / x-session-id）</label><input id="rfSessHdr" value="${esc(r.session_header || '')}" placeholder="如 CommandCode-Session-Id">
@@ -268,6 +296,7 @@ function routeDialog(r) {
         max_tokens: $('rfMax').value,
         temperature: $('rfTemp').value,
         timeout: $('rfTimeout').value,
+        cooldown_s: $('rfCooldown').value,
         description: $('rfDesc').value.trim(),
         session_header: $('rfSessHdr').value.trim(),
         extra_headers: $('rfExtraHdrs').value.trim(),
@@ -288,6 +317,7 @@ async function loadMembers() {
   S.admRoutes = rData;
   const badge = m => {
     if (m.provider === 'mock' && !(m.slots && m.slots.chat)) return '<span class="rt demo">演示模式</span>';
+    if (!m.ready && m.cooling_down) return `<span class="rt cool" title="${esc((m.health && m.health.reason) || '')}">⏳ 冷却中</span>`;
     return m.ready ? '<span class="rt ok">✓ 聊天就绪</span>' : '<span class="rt no">✗ 聊天未通</span>';
   };
   $('pane_members').innerHTML = `<div class="mgrid">
@@ -366,6 +396,14 @@ function memberDialog(m) {
     <div class="fsec">🧠 认知槽位绑定（优先于下方默认线路）</div>
     <div class="hint" style="margin-bottom:8px">可将快 API 绑到 <code>chat</code>，把 CLI 绑到 <code>work</code>，实现“一脑多路”。</div>
     <div class="slot-grid">${slotInputs}</div>
+
+    <div class="fsec">备用回退线路（按顺序尝试）</div>
+    <div class="frow">
+      <div><label>第 1 顺位备用</label><select id="mfFb1"><option value="">— 无备用 —</option>${routes.map(r => `<option value="${esc(r.id)}" ${r.id === ((m.fallback_routes || [])[0] || '') ? 'selected' : ''}>${esc(r.name)} (${esc(r.id)})</option>`).join('')}</select></div>
+      <div><label>第 2 顺位备用</label><select id="mfFb2"><option value="">— 无备用 —</option>${routes.map(r => `<option value="${esc(r.id)}" ${r.id === ((m.fallback_routes || [])[1] || '') ? 'selected' : ''}>${esc(r.name)} (${esc(r.id)})</option>`).join('')}</select></div>
+    </div>
+    <div class="hint" style="margin-bottom:8px">主线路报错或限额冷却时自动顺位切换；建议只绑同模型家族线路，避免人设串味。</div>
+    ${!isNew && m.cooling_down ? `<div class="hint" style="margin-bottom:8px;color:#f59e0b">⏳ 当前主线路冷却中：${esc((m.health && m.health.reason) || '')} <button type="button" class="ghost" id="mfClearCool" style="padding:2px 8px;font-size:12px;margin-left:6px">解除当前冷却</button></div>` : ''}
 
     <div class="fsec">默认线路（未绑定对应槽位时使用）</div>
     <div class="frow">
@@ -456,6 +494,7 @@ function memberDialog(m) {
       habits: { working: $('mfHw').value, gaming: $('mfHg').value, relaxing: $('mfHr').value, exercising: $('mfHe').value },
       extra: $('mfExtra').value,
       slots: nextSlots,
+      fallback_routes: [...new Set([$('mfFb1').value, $('mfFb2').value].filter(Boolean))],
     };
   };
   const save = async () => {
@@ -469,6 +508,18 @@ function memberDialog(m) {
     try { await save(); $('modal2').classList.add('hidden'); loadMembers(); } catch (err) { say(err.message); }
   };
   if (!isNew) {
+    if ($('mfClearCool')) {
+      $('mfClearCool').onclick = async () => {
+        try {
+          await api('/api/admin/cooldown/clear', { agent_id: m.id });
+          say('已解除冷却 ✓', true);
+          m.cooling_down = false;
+          $('mfClearCool').remove();
+        } catch (err) {
+          say(err.message);
+        }
+      };
+    }
     $('mfTest').onclick = async () => {
       const slot = $('mfTestSlot').value;
       say(`先保存，再测试 ${slot} 槽位…`, true);

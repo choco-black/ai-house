@@ -2033,9 +2033,154 @@ PROVIDERS = {"mock": gen_mock, "api": gen_api, "anthropic_api": gen_anthropic_ap
 SPEED = {"mock": 0, "api": 0, "anthropic_api": 0, "gemini_api": 0, "claude_cli": 1}  # everything else is slower
 
 
-# "<member>@<base_url>" -> time until which a route with "cooldown_s" is skipped after a failure (in memory only).
-# Keyed per member: two members may share a base URL but queue on different models.
+# "<member>@<base_url>" or "route:<route_id>" -> {"until": ts, "reason": str, "kind": str} (in memory only).
+# Keyed per pooled route ID when available, else per member+base_url.
 ROUTE_COOLDOWN = {}
+
+_QUOTA_KEYWORDS = (
+    "usage limit", "hit your usage limit", "quota exceeded", "insufficient_quota",
+    "resource_exhausted", "billing hard limit", "credit balance is too low",
+    "exceeded your current quota", "daily limit", "monthly budget",
+    "额度余额不足", "预算余额不足", "配额",
+)
+_RATE_LIMIT_KEYWORDS = (
+    "429", "too many requests", "rate limit", "rate_limit", "ratelimit", "overloaded",
+)
+
+
+def route_cool_key(route, agent_id=""):
+    rid = route.get("_route_id") if isinstance(route, dict) else ""
+    if rid:
+        return f"route:{rid}"
+    aid = agent_id or (route.get("id", "") if isinstance(route, dict) else "")
+    target = (route.get("base_url") or route.get("provider", "api")) if isinstance(route, dict) else "api"
+    return f"{aid}@{target}"
+
+
+def get_route_cooldown(route, agent_id="", now=None):
+    key = route_cool_key(route, agent_id)
+    entry = ROUTE_COOLDOWN.get(key)
+    if entry is None:
+        return None
+    cur = time.time() if now is None else now
+    if isinstance(entry, dict):
+        until = float(entry.get("until") or 0)
+        reason = str(entry.get("reason") or "冷却中")
+        kind = str(entry.get("kind") or "cooldown")
+    else:
+        until = float(entry or 0)
+        reason = "冷却中"
+        kind = "cooldown"
+    if until <= cur:
+        ROUTE_COOLDOWN.pop(key, None)
+        return None
+    return {"until": until, "reason": reason, "kind": kind}
+
+
+def set_route_cooldown(route, seconds, reason, *, kind="quota", agent_id=""):
+    secs = max(60, min(int(seconds), 12 * 3600)) if kind in ("quota", "rate_limit") else max(1, int(seconds))
+    key = route_cool_key(route, agent_id)
+    ROUTE_COOLDOWN[key] = {
+        "until": time.time() + secs,
+        "reason": str(reason or "冷却中")[:120],
+        "kind": kind,
+    }
+
+
+def clear_route_cooldown(route=None, *, key=None, agent_id="", route_id=""):
+    if key:
+        ROUTE_COOLDOWN.pop(key, None)
+        return
+    if route_id:
+        ROUTE_COOLDOWN.pop(f"route:{route_id}", None)
+        return
+    if route is not None:
+        ROUTE_COOLDOWN.pop(route_cool_key(route, agent_id), None)
+        return
+    if agent_id:
+        prefix = f"{agent_id}@"
+        for k in [k for k in ROUTE_COOLDOWN if k.startswith(prefix)]:
+            ROUTE_COOLDOWN.pop(k, None)
+        agent = AGENTS.get(agent_id)
+        if agent:
+            slots = agent.get("slots") if isinstance(agent.get("slots"), dict) else {}
+            refs = [*slots.values(), *(agent.get("fallbacks") or []), *(agent.get("preferred_routes") or [])]
+            for ref in refs:
+                if isinstance(ref, str) and ref.strip():
+                    ROUTE_COOLDOWN.pop(f"route:{ref.strip()}", None)
+        return
+    ROUTE_COOLDOWN.clear()
+
+
+def detect_quota_cooldown(err_text):
+    text = str(err_text or "")
+    low = text.lower()
+    if any(kw in low for kw in _QUOTA_KEYWORDS):
+        kind, default_s, reason = "quota", 3600, "触发额度/用量上限"
+    elif any(kw in low for kw in _RATE_LIMIT_KEYWORDS):
+        kind, default_s, reason = "rate_limit", 600, "触发限流 (429)"
+    else:
+        return None
+    secs = default_s
+    m_at = re.search(r"try again at\s+(\d{1,2}):(\d{2})\s*(am|pm)", low)
+    if m_at:
+        hh, mm, ap = int(m_at.group(1)), int(m_at.group(2)), m_at.group(3)
+        if 1 <= hh <= 12 and 0 <= mm <= 59:
+            h24 = (hh % 12) + (12 if ap == "pm" else 0)
+            now_dt = house_now()
+            target_dt = now_dt.replace(hour=h24, minute=mm, second=0, microsecond=0)
+            if target_dt <= now_dt:
+                target_dt += timedelta(days=1)
+            delta = (target_dt - now_dt).total_seconds()
+            if 60 <= delta <= 6 * 3600:
+                secs = int(delta) + 60
+            else:
+                secs = default_s
+        return secs, kind, reason
+    m_in = re.search(
+        r"(?:retry[- ]after[:\s]+|try again in\s+)(\d+)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)?\b",
+        low,
+    )
+    if m_in:
+        val = int(m_in.group(1))
+        unit = (m_in.group(2) or "s")[0]
+        mult = 3600 if unit == "h" else (60 if unit == "m" else 1)
+        secs = max(60, min(val * mult, 6 * 3600))
+    return secs, kind, reason
+
+
+_ROUTE_OVERRIDE_CLEAR_KEYS = {
+    "provider", "base_url", "key_env", "light", "strong", "model",
+    "effort", "reasoning_effort", "thinking", "thinking_switch", "enable_thinking",
+    "free_tier", "session_header", "extra_headers", "capabilities",
+    "vision", "web_search", "cooldown_s", "_route_id",
+    "token_quota", "budget", "cny_per_million", "work_max_turns", "tiers",
+}
+
+
+def _resolve_override_route(agent, override):
+    if override is None or override == {}:
+        return dict(agent)
+    if isinstance(override, str):
+        card = resolve_route_ref(override)
+        if not card:
+            return None
+        base = {k: v for k, v in agent.items() if k not in _ROUTE_OVERRIDE_CLEAR_KEYS}
+        for k, v in card.items():
+            if k in ROUTE_META_KEYS:
+                continue
+            base[k] = v
+        if card.get("model"):
+            if "light" not in card:
+                base["light"] = card["model"]
+            if "strong" not in card:
+                base["strong"] = card["model"]
+        base["id"] = agent.get("id", "")
+        base["name"] = agent.get("name", "")
+        return base
+    if isinstance(override, dict):
+        return {**agent, **override}
+    return None
 
 
 def model_list(route, tier):
@@ -2108,9 +2253,9 @@ def can_vision(route):
     return route.get("vision") is not False and "vision" in route_capabilities(route)
 
 
-def route_health(route):
+def route_health(route, *, agent_id="", check_cooldown=True):
     if not isinstance(route, dict):
-        return {"ready": False, "reason": "未配置线路", "provider": "", "capabilities": [], "route_id": ""}
+        return {"ready": False, "reason": "未配置线路", "provider": "", "capabilities": [], "route_id": "", "cooling_down": False}
     provider = route.get("provider", "api")
     ready, reason = False, ""
     if provider not in PROVIDERS:
@@ -2132,13 +2277,42 @@ def route_health(route):
             ready = True
         except Exception as e:
             reason = str(e) or f"找不到命令 {CLI_BINARIES[provider]}"
-    return {
+    cooling_down = False
+    cooldown_until = None
+    cooldown_remaining_s = 0
+    if ready and check_cooldown:
+        cd = get_route_cooldown(route, agent_id=agent_id)
+        if cd:
+            now = time.time()
+            rem_s = max(1, int(cd["until"] - now))
+            rem_m = max(1, int((cd["until"] - now + 59) // 60))
+            ready = False
+            cooling_down = True
+            cooldown_until = cd["until"]
+            cooldown_remaining_s = rem_s
+            reason = f"{cd['reason']}（约 {rem_m} 分钟后自动恢复）"
+    out = {
         "ready": ready,
         "reason": reason,
         "provider": provider,
         "capabilities": sorted(route_capabilities(route)),
         "route_id": route.get("_route_id", ""),
+        "cooling_down": cooling_down,
     }
+    if cooling_down:
+        out["cooldown_until"] = cooldown_until
+        out["cooldown_remaining_s"] = cooldown_remaining_s
+    return out
+
+
+def effective_slot_routes(agent, slot="chat"):
+    base = resolve_slot_agent(agent, slot)
+    out = []
+    for ov in [*base.get("preferred_routes", []), {}, *base.get("fallbacks", [])]:
+        resolved = _resolve_override_route(base, ov)
+        if resolved is not None:
+            out.append(resolved)
+    return out
 
 
 def _merge_route_onto_agent(agent, route_dict, *, isolate_fallbacks=False):
@@ -2203,7 +2377,8 @@ def agent_can_web(agent):
         if can_web(r):
             return True
     for override in [*agent.get("preferred_routes", []), *agent.get("fallbacks", [])]:
-        if isinstance(override, dict) and can_web({**agent, **override}):
+        resolved = _resolve_override_route(agent, override)
+        if resolved is not None and can_web(resolved):
             return True
     return False
 
@@ -2315,19 +2490,24 @@ async def generate(agent, prompt, tier, topic, web=False, turn=None):
             # spec 008: only this turn goes to a model that can see the picture
             configured_routes = [*vis_routes, *[r for r in configured_routes if r.get("vision")]]
     for override in configured_routes:
-        route = {**agent, **override, "_web": web}
+        route = _resolve_override_route(agent, override)
+        if route is None:
+            continue
+        route["_web"] = web
         if web and not can_web(route):
             continue
         if CURRENT_IMAGE.get() is not None and not can_vision(route):
             continue  # this route is text only (config "vision": false); the next one may see it
         if tier not in route.get("tiers", (tier,)):
             continue  # this route serves only some tiers (e.g. a free endpoint for light chat only)
-        cool_key = f"{agent.get('id')}@{route.get('base_url') or route['provider']}"
-        if route.get("cooldown_s") and ROUTE_COOLDOWN.get(cool_key, 0) > time.time():
-            errors.append(f"{cool_key}: 冷却中")
+        cd = get_route_cooldown(route, agent_id=agent.get("id", ""))
+        if cd:
+            rem_m = max(1, int((cd["until"] - time.time() + 59) // 60))
+            errors.append(f"{route_cool_key(route, agent.get('id', ''))}: {cd['reason']}（约 {rem_m} 分钟后恢复）")
             continue
         cli_fallback = gemini and route["provider"] == "agy_cli"
         models = model_list(route, tier)
+        route_quota_hit = None
         for model in models[:1] if cli_fallback else models:
             if cli_fallback:
                 if (turn is not None and turn.get("agy_used")) or not reserve_gemini_cli():
@@ -2350,26 +2530,35 @@ async def generate(agent, prompt, tier, topic, web=False, turn=None):
                 if route["provider"] != "mock" or CFG.get("count_mock"):
                     record_usage(agent, route, route.get("_answered_model", model), prompt, text or "")
                 if text and text.strip():
-                    ROUTE_COOLDOWN.pop(cool_key, None)
+                    clear_route_cooldown(route, agent_id=agent.get("id", ""))
                     return text
                 errors.append(f"{model or route['provider']}: 空回复")
                 if route.get("cooldown_s"):
-                    ROUTE_COOLDOWN[cool_key] = time.time() + route["cooldown_s"]
+                    set_route_cooldown(route, route["cooldown_s"], "空回复冷却", kind="cooldown", agent_id=agent.get("id", ""))
                     break
             except GeminiTurnSkipped:
                 raise
             except RouteOff as e:
                 errors.append(f"{route['provider']}: {e}")
+                qd = detect_quota_cooldown(str(e))
+                if qd:
+                    set_route_cooldown(route, qd[0], qd[2], kind=qd[1], agent_id=agent.get("id", ""))
                 break
             except Exception as e:
                 if cli_fallback:
                     gemini_say(f"agy fallback failed ({type(e).__name__})")
                     raise GeminiTurnSkipped() from None
-                errors.append(f"{model or route['provider']}: {str(e)[:120] or type(e).__name__}")
+                err_s = str(e)
+                errors.append(f"{model or route['provider']}: {err_s[:120] or type(e).__name__}")
                 print(f"[{agent['id']}] {errors[-1]}")
-                if route.get("cooldown_s"):  # a busy free endpoint: skip it for a while instead of waiting each turn
-                    ROUTE_COOLDOWN[cool_key] = time.time() + route["cooldown_s"]
+                qd = detect_quota_cooldown(err_s)
+                if qd:
+                    route_quota_hit = qd
+                elif route.get("cooldown_s"):  # a busy free endpoint: skip it for a while instead of waiting each turn
+                    set_route_cooldown(route, route["cooldown_s"], "调用失败冷却", kind="cooldown", agent_id=agent.get("id", ""))
                     break
+        if route_quota_hit:
+            set_route_cooldown(route, route_quota_hit[0], route_quota_hit[2], kind=route_quota_hit[1], agent_id=agent.get("id", ""))
     raise RuntimeError("；".join(errors)[-360:])
 
 
@@ -2811,21 +3000,35 @@ async def run_round(channel, queue, tier, topic, hops=0, budget=None, extra="", 
 
 
 # ---------------------------------------------------------------- chat memory
+def _normalize_sys_refs(val):
+    if val is None or val == "":
+        return []
+    if isinstance(val, str):
+        items = [x.strip() for x in val.split(",") if x.strip()]
+    elif isinstance(val, list):
+        items = [str(x or "").strip() for x in val if str(x or "").strip()]
+    else:
+        return []
+    return list(dict.fromkeys(items))
+
+
 def helper_agent(kind="summarizer"):
     """Whose model does the house's background writing (chat memory, the meal narrator, router).
     Prefers top-level system_models[kind] (decoupled from residents); falls back to legacy resident helper."""
     sys_cfg = CFG.get("system_models") or {}
     if isinstance(sys_cfg, dict):
-        sys_route = resolve_route_ref(sys_cfg.get(kind))
-        if sys_route:
+        refs = _normalize_sys_refs(sys_cfg.get(kind))
+        resolved = [r for r in (resolve_route_ref(x) for x in refs) if r]
+        if resolved:
+            primary = resolved[0]
             return {
                 "id": f"_sys_{kind}",
                 "name": f"系统({kind})",
                 "persona": "",
-                "preferred_routes": list(sys_route.get("preferred_routes", [])),
-                "fallbacks": list(sys_route.get("fallbacks", [])),
+                "preferred_routes": list(primary.get("preferred_routes", [])),
+                "fallbacks": [*primary.get("fallbacks", []), *refs[1:]],
                 "_system_role": kind,
-                **{k: v for k, v in sys_route.items() if k not in ROUTE_META_KEYS},
+                **{k: v for k, v in primary.items() if k not in ROUTE_META_KEYS},
             }
     want = CFG.get("world", {}).get("narrator") if kind == "narrator" else None
     want = want or CFG.get("memory", {}).get("summarizer")
@@ -3025,7 +3228,7 @@ async def write_diary(aid, day):
         lines.append(f"[{datetime.fromtimestamp(r['ts'], tz).strftime('%H:%M')}] {speaker(r['sender'])}: {IMAGE_RX.sub('（图片）', r['text'])[:160]}")
     agent = AGENTS[aid]
     prompt = (persona_of(agent) + "\n\n" + world_prompt() + f"\n\n今天是 {day}。下面是你今天手机上所有的聊天：\n" + "\n".join(lines)[-9000:]
-              + "\n\n睡前写今天的日记。第一人称，120 到 220 字，像真的日记：记具体发生的事、和谁说了什么、"
+              + "\n\n睡前写今天的日记。第一人称，80 到 220 字（不要只敷衍一两个字），像真的日记：记具体发生的事、和谁说了什么、"
               "你当时的心情、没说出口的想法、明天想做的事。只写上面真的发生过的，不要编造。\n"
               "日记写完后另起几行：今天之后你对家里谁（或群主）的看法有了变化，就各写一行“对某人：一句话”，没有就不写；"
               "最后一行写“心情：几个字”。")
@@ -3053,7 +3256,9 @@ async def write_diary(aid, day):
         else:
             body.append(ln)
     text = "\n".join(body).strip()[:600]
-    if len(text) < 60:  # a one-line preamble ("我先把日记压到字数里") is not a diary: leave the day open and try again later
+    min_diary_chars = 25
+    is_meta_preamble = bool(re.fullmatch(r"(?:好的|明白|收到|我先把日记|以下是日记).{0,30}", text))
+    if len(text) < min_diary_chars or is_meta_preamble:  # skip tiny meta preambles and retry later
         tries = int(kv_get(f"diarytry:{aid}:{day}") or 0) + 1
         kv_set(f"diarytry:{aid}:{day}", str(tries))
         print(f"[{aid}] diary too short ({len(text)} chars), try {tries}")
@@ -3075,7 +3280,12 @@ async def maybe_diaries():
     now = time.time()
     for aid in AGENTS:
         key = f"{aid}:{day}"
-        if not can_talk(AGENTS[aid]):
+        has_diary_slot = bool((AGENTS[aid].get("slots") or {}).get("diary"))
+        diary_ready = (
+            any(route_health(r, agent_id=aid)["ready"] for r in effective_slot_routes(AGENTS[aid], "diary"))
+            if has_diary_slot else can_talk(AGENTS[aid])
+        )
+        if not diary_ready:
             continue
         if asleep(aid) and key not in _diary_busy and not kv_get("diary:" + key):
             err_raw = kv_get("diaryerr:" + key)
@@ -3254,8 +3464,9 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
 
 
 def can_talk(a):
-    """True when this member's effective chat route has what it needs to answer (key, URL, or installed CLI binary)."""
-    return route_health(resolve_slot_agent(a, "chat"))["ready"]
+    """True when at least one effective chat route (primary or fallback) is ready and not cooling down."""
+    aid = a.get("id", "") if isinstance(a, dict) else ""
+    return any(route_health(r, agent_id=aid)["ready"] for r in effective_slot_routes(a, "chat"))
 
 
 def public_agents():
@@ -4859,6 +5070,8 @@ def _route_admin_view(rid, route):
         "session_header": route.get("session_header", ""),
         "extra_headers": dict(route.get("extra_headers")) if isinstance(route.get("extra_headers"), dict) else {},
         "work_max_turns": route.get("work_max_turns"),
+        "cooldown_s": route.get("cooldown_s"),
+        "fallbacks": list(route.get("fallbacks") or []),
         "capabilities": health["capabilities"],
         "health": health,
         "description": route.get("description", ""),
@@ -4867,15 +5080,29 @@ def _route_admin_view(rid, route):
 
 def _system_role_view(role):
     sys_cfg = CFG.get("system_models") or {}
-    ref = sys_cfg.get(role, "") if isinstance(sys_cfg, dict) else ""
-    if ref and resolve_route_ref(ref):
-        r = resolve_route_ref(ref)
-        return {"role": role, "ref": ref, "mode": "route", "health": route_health(r)}
+    refs = _normalize_sys_refs(sys_cfg.get(role)) if isinstance(sys_cfg, dict) else []
+    resolved = [r for r in (resolve_route_ref(x) for x in refs) if r]
+    if resolved:
+        healths = [route_health(r) for r in resolved]
+        primary_h = healths[0]
+        if any(h["ready"] for h in healths):
+            ready_h = next(h for h in healths if h["ready"])
+            eff_h = ready_h if primary_h["ready"] else {**ready_h, "reason": f"主线路不可用，已切换至 {ready_h.get('route_id') or '备用线路'}"}
+        else:
+            eff_h = primary_h
+        return {
+            "role": role,
+            "ref": refs[0],
+            "refs": refs,
+            "fallback": refs[1] if len(refs) > 1 else "",
+            "mode": "route",
+            "health": eff_h,
+        }
     try:
         h = helper_agent(role)
-        return {"role": role, "ref": "", "mode": "fallback_agent", "agent_id": h.get("id", ""), "health": route_health(h)}
+        return {"role": role, "ref": "", "refs": [], "fallback": "", "mode": "fallback_agent", "agent_id": h.get("id", ""), "health": route_health(h)}
     except Exception:
-        return {"role": role, "ref": "", "mode": "none", "health": {"ready": False, "reason": "未配置"}}
+        return {"role": role, "ref": "", "refs": [], "fallback": "", "mode": "none", "health": {"ready": False, "reason": "未配置", "cooling_down": False}}
 
 
 def _validate_slots_input(raw_slots):
@@ -4909,12 +5136,18 @@ def member_admin(a):
     out = {k: a[k] for k in MEMBER_FIELDS if k in a}
     nick = set(a.get("nicknames", []))
     out["aliases"] = [x for x in a.get("aliases", []) if x not in nick]
-    out["extra"] = {k: v for k, v in a.items() if k not in MEMBER_FIELDS and k not in ("persona", "arrived", "welcome", "slots")
+    raw_fb = a.get("fallbacks") if isinstance(a.get("fallbacks"), list) else []
+    fb_strings = [x for x in raw_fb if isinstance(x, str)]
+    all_fb_strings = bool(raw_fb) and len(fb_strings) == len(raw_fb)
+    omit_extra = {"persona", "arrived", "welcome", "slots"} | ({"fallbacks"} if all_fb_strings else set())
+    out["extra"] = {k: v for k, v in a.items() if k not in MEMBER_FIELDS and k not in omit_extra
                     and not k.startswith("_")}
-    chat_route = resolve_slot_agent(a, "chat")
+    eff_routes = effective_slot_routes(a, "chat")
+    eff_healths = [route_health(r, agent_id=a["id"]) for r in eff_routes]
+    chat_h = eff_healths[0] if eff_healths else route_health(resolve_slot_agent(a, "chat"), agent_id=a["id"])
+    ready = any(h["ready"] for h in eff_healths)
     work_route = resolve_slot_agent(a, "work")
-    chat_h = route_health(chat_route)
-    work_h = route_health(work_route)
+    work_h = route_health(work_route, agent_id=a["id"])
     key = secret(a.get("key_env", ""))
     seen_stickers = set()
     for base in sticker_dirs():
@@ -4924,8 +5157,11 @@ def member_admin(a):
                 if p.is_file() and p.suffix.lower() in STICKER_EXT:
                     seen_stickers.add(p.name)
     out.update(persona=persona_of(a), key_set=bool(key), key_tail=key[-4:] if len(key) >= 12 else "",
-               ready=chat_h["ready"], health=chat_h, work_health=work_h,
-               capabilities=sorted(route_capabilities(chat_route)),
+               ready=ready, health=chat_h, work_health=work_h,
+               cooling_down=bool(chat_h.get("cooling_down")),
+               cooldown_until=chat_h.get("cooldown_until"),
+               fallback_routes=fb_strings,
+               capabilities=sorted(route_capabilities(resolve_slot_agent(a, "chat"))),
                slots=dict(a.get("slots") or {}),
                stickers=len(seen_stickers),
                **avatar_meta(a["id"]))
@@ -5001,6 +5237,24 @@ async def admin_member_save(request: Request):
         raise HTTPException(400, "高级设置要写成一个 JSON 对象 {…}")
     extra = {k: v for k, v in extra.items() if k not in MEMBER_FIELDS and k not in ("persona", "arrived", "welcome", "slots")}
     slots_in = _validate_slots_input(body["slots"]) if "slots" in body else None
+    fb_routes_in = None
+    if "fallback_routes" in body:
+        raw_fbr = body.get("fallback_routes")
+        if raw_fbr is None:
+            fb_routes_in = []
+        elif isinstance(raw_fbr, list):
+            pool = route_pool()
+            fb_routes_in = []
+            for item in raw_fbr[:4]:
+                rid = str(item or "").strip()
+                if not rid:
+                    continue
+                if rid not in pool:
+                    raise HTTPException(400, f"备用线路不存在：{rid}")
+                if rid not in fb_routes_in:
+                    fb_routes_in.append(rid)
+        else:
+            raise HTTPException(400, "fallback_routes 必须是线路 ID 列表")
     sleep = body.get("sleep") or [0, 7.5]
     try:
         sleep = [float(sleep[0]) % 24, float(sleep[1]) % 24]
@@ -5044,6 +5298,15 @@ async def admin_member_save(request: Request):
                 keep["slots"] = dict(known["slots"])
             if "work_route" in known and "work_route" not in extra:
                 keep["work_route"] = known["work_route"]
+            if fb_routes_in is not None:
+                inline_fbs = [x for x in (extra.get("fallbacks") if "fallbacks" in extra else known.get("fallbacks") or []) if isinstance(x, dict)]
+                merged_fbs = [*fb_routes_in, *inline_fbs]
+                if merged_fbs:
+                    keep["fallbacks"] = merged_fbs
+                else:
+                    extra.pop("fallbacks", None)
+            elif "fallbacks" not in extra and "fallbacks" in known:
+                keep["fallbacks"] = list(known["fallbacks"])
             known.clear()
             known.update(member, **extra, **keep)
         else:
@@ -5051,7 +5314,10 @@ async def admin_member_save(request: Request):
                 member["welcome"] = True  # she moves in: a hello in the group, a note on the fridge, a welcome dinner
             if slots_in:
                 member["slots"] = slots_in
+            if fb_routes_in:
+                member["fallbacks"] = list(fb_routes_in)
             CFG["agents"].append(dict(member, **extra))
+        clear_route_cooldown(agent_id=aid)
         save_config()
         await members_changed(welcome=new)
     return {"ok": True, "member": member_admin(AGENTS[aid])}
@@ -5108,6 +5374,7 @@ async def admin_member_test(aid: str, request: Request):
         raise HTTPException(400, f"不认识的认知槽位：{raw_slot}")
     slot = raw_slot or ("think" if body.get("tier") == "strong" else "chat")
     tier = "strong" if (slot in ("think", "work") or body.get("tier") == "strong") else "light"
+    clear_route_cooldown(agent_id=aid)
     target = dict(resolve_slot_agent(agent, slot))
     models = model_list(target, tier)
     model_used = models[0] if models else ""
@@ -5225,7 +5492,8 @@ async def admin_route_save(request: Request):
         if clean_hdrs:
             route["extra_headers"] = clean_hdrs
     for k, lo, hi, whole in (("max_tokens", 200, 64000, True), ("temperature", 0, 2, False),
-                             ("timeout", 10, 900, True), ("work_max_turns", 1, 50, True)):
+                             ("timeout", 10, 900, True), ("work_max_turns", 1, 50, True),
+                             ("cooldown_s", 10, 43200, True)):
         val = clean_number(body.get(k), lo, hi, whole=whole)
         if val is not None:
             route[k] = val
@@ -5238,6 +5506,7 @@ async def admin_route_save(request: Request):
         if api_key:
             set_env_key(key_env, api_key)
         CFG.setdefault("routes", {})[rid] = route
+        clear_route_cooldown(route_id=rid)
         save_config()
     await broadcast({"type": "members"})
     return {"ok": True, "route": _route_admin_view(rid, route)}
@@ -5258,10 +5527,18 @@ async def admin_route_delete(rid: str, request: Request):
             for sname, sref in slots.items():
                 if sref == rid:
                     refs.append(f"成员 {a['id']}.{sname}")
+        fbs = a.get("fallbacks") or []
+        if isinstance(fbs, list) and any(x == rid for x in fbs):
+            refs.append(f"成员 {a['id']}.fallbacks")
+    for other_rid, rcard in pool.items():
+        if other_rid != rid and isinstance(rcard, dict):
+            rfbs = rcard.get("fallbacks") or []
+            if isinstance(rfbs, list) and any(x == rid for x in rfbs):
+                refs.append(f"线路 {other_rid}.fallbacks")
     sys_cfg = CFG.get("system_models") or {}
     if isinstance(sys_cfg, dict):
         for role, sref in sys_cfg.items():
-            if sref == rid:
+            if rid in _normalize_sys_refs(sref):
                 refs.append(f"系统.{role}")
     if refs and not force:
         raise HTTPException(400, f"线路 {rid} 仍被引用（{'、'.join(refs)}），请先解除绑定或传 force=true")
@@ -5272,9 +5549,32 @@ async def admin_route_delete(rid: str, request: Request):
                 if isinstance(slots, dict):
                     for sname in [k for k, v in slots.items() if v == rid]:
                         slots.pop(sname, None)
+                fbs = a.get("fallbacks")
+                if isinstance(fbs, list):
+                    next_fbs = [x for x in fbs if x != rid]
+                    if next_fbs:
+                        a["fallbacks"] = next_fbs
+                    else:
+                        a.pop("fallbacks", None)
+            for other_rid, rcard in pool.items():
+                if other_rid != rid and isinstance(rcard, dict) and isinstance(rcard.get("fallbacks"), list):
+                    next_rfbs = [x for x in rcard["fallbacks"] if x != rid]
+                    if next_rfbs:
+                        rcard["fallbacks"] = next_rfbs
+                    else:
+                        rcard.pop("fallbacks", None)
             if isinstance(sys_cfg, dict):
-                for role in [k for k, v in sys_cfg.items() if v == rid]:
-                    sys_cfg.pop(role, None)
+                for role in list(sys_cfg):
+                    cur_refs = _normalize_sys_refs(sys_cfg[role])
+                    if rid in cur_refs:
+                        rem = [x for x in cur_refs if x != rid]
+                        if not rem:
+                            sys_cfg.pop(role, None)
+                        elif len(rem) == 1:
+                            sys_cfg[role] = rem[0]
+                        else:
+                            sys_cfg[role] = rem
+        clear_route_cooldown(route_id=rid)
         pool.pop(rid, None)
         save_config()
         await members_changed()
@@ -5289,6 +5589,7 @@ async def admin_route_test(rid: str, request: Request):
         raise HTTPException(404, "没有这条线路")
     body = await request.json() if (await request.body()) else {}
     mode = "work" if str(body.get("mode", "chat")).strip().lower() == "work" else "chat"
+    clear_route_cooldown(route_id=rid)
     route_obj = {"id": f"_test_{rid}", "name": rid, "preferred_routes": [], "fallbacks": [], **{k: v for k, v in card.items() if k not in ROUTE_META_KEYS}, "_route_id": rid}
     health = route_health(route_obj)
     if mode == "work" and not can_tools(route_obj):
@@ -5320,13 +5621,16 @@ async def admin_system_models_save(request: Request):
     for role, val in body.items():
         if role not in SYSTEM_ROLES:
             raise HTTPException(400, f"不认识的系统角色：{role}")
-        ref = str(val or "").strip()
-        if ref and ref not in pool:
-            raise HTTPException(400, f"系统角色 {role} 引用的线路不存在：{ref}")
-        if ref:
-            sys_cfg[role] = ref
-        else:
+        refs = _normalize_sys_refs(val)
+        for ref in refs:
+            if ref not in pool:
+                raise HTTPException(400, f"系统角色 {role} 引用的线路不存在：{ref}")
+        if not refs:
             sys_cfg.pop(role, None)
+        elif len(refs) == 1:
+            sys_cfg[role] = refs[0]
+        else:
+            sys_cfg[role] = refs
     async with config_lock:
         save_config()
     return {
@@ -5334,6 +5638,22 @@ async def admin_system_models_save(request: Request):
         "system_models": dict(sys_cfg),
         "system_resolved": {role: _system_role_view(role) for role in SYSTEM_ROLES},
     }
+
+
+@app.post("/api/admin/cooldown/clear")
+async def admin_cooldown_clear(request: Request):
+    require_user(request)
+    raw = await request.body()
+    body = json.loads(raw) if raw else {}
+    rid = str(body.get("route_id") or "").strip()
+    aid = str(body.get("agent_id") or "").strip()
+    if rid:
+        clear_route_cooldown(route_id=rid)
+    elif aid:
+        clear_route_cooldown(agent_id=aid)
+    else:
+        clear_route_cooldown()
+    return {"ok": True, "remaining": len(ROUTE_COOLDOWN)}
 
 
 @app.post("/api/admin/quick")
