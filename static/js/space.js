@@ -267,6 +267,7 @@ export async function renderSpace(focusWork = false) {
                         <span class="hint tnum" style="margin:0">${esc(d.day || '')}</span>
                       </div>
                       <div class="wiki-snip">${esc(d.shelved_file ? `已搬上书架：${d.shelved_file}` : d.ok ? d.snippet || '' : '未查到')}</div>
+                      ${d.image_sha ? `<a href="/img/${esc(d.image_sha)}.jpg" target="_blank" rel="noopener noreferrer"><img src="/img/${esc(d.image_sha)}.jpg" alt="远程截图" loading="lazy" style="max-width:220px;border-radius:6px;margin-top:4px;display:block;border:1px solid var(--line)"></a>` : ''}
                     </div>`
                   )
                   .join('')
@@ -279,8 +280,10 @@ export async function renderSpace(focusWork = false) {
               <option value="news">搜资讯</option>
               <option value="media">查作品</option>
               <option value="video">看视频</option>
+              <option value="webpage">看网页(截图)</option>
+              <option value="video_frames">看视频画面(抽帧)</option>
             </select>
-            <input id="spDiscQ" placeholder="关键词或 B站/YouTube 链接" required>
+            <input id="spDiscQ" placeholder="关键词、网页 URL 或 B站/YouTube 链接" required>
             <button type="submit" class="ghost">试查</button>
           </form>
           <div id="spDiscRes" class="work-res hidden"></div>
@@ -356,6 +359,22 @@ export async function renderSpace(focusWork = false) {
       el.classList.remove('hidden');
       el.textContent = '检索中…';
       try {
+        if (kind === 'webpage' || kind === 'video_frames') {
+          const r = await api(`/api/admin/remote/test?kind=${encodeURIComponent(kind)}&q=${encodeURIComponent(q)}`);
+          if (!r.ok) {
+            el.textContent = `远程抓取失败：${r.error || ''}`;
+            return;
+          }
+          const lines = [
+            `[${r.method || kind}] ${r.title || q}${r.duration ? ` (${r.duration})` : ''}`,
+            r.url || '',
+            (r.description || r.text || '').slice(0, 300),
+            r.danmaku && r.danmaku.length ? `弹幕：${r.danmaku.slice(0, 8).join(' / ')}` : '',
+          ].filter(Boolean);
+          el.innerHTML = `<div style="white-space:pre-wrap">${esc(lines.join('\n'))}</div>` +
+            (r.image_url ? `<a href="${esc(r.image_url)}" target="_blank" rel="noopener noreferrer"><img src="${esc(r.image_url)}" alt="远程截图" style="max-width:100%;max-height:280px;border-radius:8px;margin-top:8px;display:block;border:1px solid var(--line)"></a>` : '');
+          return;
+        }
         const r = await api(`/api/admin/discover?kind=${encodeURIComponent(kind)}&q=${encodeURIComponent(q)}`);
         if (!r.ok) {
           el.textContent = `未查到：${r.error || ''}`;

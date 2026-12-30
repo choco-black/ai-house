@@ -1030,8 +1030,26 @@ REAL_ACTIONS = ("【可以做的事】下面这些各占一行、写在消息之
                 "[不说话] —— 这次不想回，就只写这一行")
 
 
+REMOTE_ACTIONS_EXTRA = (
+    "\n[看网页 网址] —— 用远程浏览器打开动态网页并截图（正文+截图会给你看，适合 JS 渲染页）；只写这一行\n"
+    "[看视频画面 链接或BV号] —— 用远程节点拉取视频分镜抽帧拼图（B站雪碧图/抽帧，或受限平台封面/页面截图）；只写这一行"
+)
+
+
+def remote_worker_cfg():
+    rw = CFG.get("remote_worker")
+    return rw if isinstance(rw, dict) else {}
+
+
+def remote_worker_enabled():
+    return bool(remote_worker_cfg().get("enabled", False))
+
+
 def actions_prompt():
-    return ACTIONS if world.life_sim_enabled() else REAL_ACTIONS
+    base = ACTIONS if world.life_sim_enabled() else REAL_ACTIONS
+    if remote_worker_enabled():
+        return base + REMOTE_ACTIONS_EXTRA
+    return base
 
 
 GROUP_ACTIONS = "\n[改群名 新名字] / [群简介 一句话] —— 给这个群改名、写简介"
@@ -2399,6 +2417,25 @@ def agent_can_web(agent):
     return False
 
 
+def agent_can_vision(agent):
+    """True when at least one of the resident's bound vision/chat/fallback routes supports image input."""
+    candidates = [
+        resolve_slot_agent(agent, "vision"),
+        resolve_slot_agent(agent, "chat"),
+    ]
+    for r in agent.get("vision_routes") or []:
+        if isinstance(r, dict):
+            candidates.append(r)
+    for r in candidates:
+        if can_vision(r):
+            return True
+    for override in [*agent.get("preferred_routes", []), *agent.get("fallbacks", [])]:
+        resolved = _resolve_override_route(agent, override)
+        if resolved is not None and can_vision(resolved):
+            return True
+    return False
+
+
 class GeminiTurnSkipped(Exception):
     """Gemini has no usable fallback for this turn."""
 
@@ -2651,7 +2688,7 @@ def clean(agent, text):
 
 
 TAG_RX = re.compile(r"[\[【][^\]】]*[\]】]")
-ACTION_RE = re.compile(r"^\s*[\[【]\s*(画画|拍照|发起投票|结束投票|投票|关闹钟|闹钟|群简介|改群名|点外卖|拍一拍|拍了拍|换头像|做饭|买菜|上网|查维基|找书|找歌|搜资讯|查作品|看视频|看书|写共享|看共享|私聊|心情|记住|撕便签|便签|布置|订购|收菜|热菜|端出来|倒掉|出门|答应|不去|取消|健身|约|喝|群|晚点睡|睡觉|搜索|去|做|吃|不说话)\s*[:：]?\s*([^\]】]*)[\]】]\s*(.*)$")
+ACTION_RE = re.compile(r"^\s*[\[【]\s*(画画|拍照|发起投票|结束投票|投票|关闹钟|闹钟|群简介|改群名|点外卖|拍一拍|拍了拍|换头像|做饭|买菜|上网|查维基|找书|找歌|搜资讯|查作品|看视频画面|看网页|看视频|看书|写共享|看共享|私聊|心情|记住|撕便签|便签|布置|订购|收菜|热菜|端出来|倒掉|出门|答应|不去|取消|健身|约|喝|群|晚点睡|睡觉|搜索|去|做|吃|不说话)\s*[:：]?\s*([^\]】]*)[\]】]\s*(.*)$")
 # the same verbs tacked onto the end of a line ("鸡腿吃了没？[拍一拍 群主]"): still an action, not text to show
 TAIL_ACTION_RE = re.compile(r"[\[【]\s*(" + ACTION_RE.pattern.split("(", 1)[1].split(")", 1)[0]
                             + r")\s*[:：]?\s*([^\]】]*)[\]】]\s*$")
@@ -2883,17 +2920,28 @@ async def speak(agent, channel, tier, topic, extra="", hops=0):
             note_art_intent(aid, text, acts)
         except Exception as e:
             print("[art]", str(e)[:120])
-        look = next(((kind, arg or rest) for kind, arg, rest in acts if kind in ("搜索", "上网", "查维基", "看书", "看共享", "找书", "找歌", "搜资讯", "查作品", "看视频")), None)
+        look = next(((kind, arg or rest) for kind, arg, rest in acts if kind in ("搜索", "上网", "查维基", "看书", "看共享", "找书", "找歌", "搜资讯", "查作品", "看视频", "看网页", "看视频画面")), None)
         if look:  # it looked something up: show it what it found and let it answer once more
             online = False
             act_map = {"查维基": "wiki", "上网": "web", "搜索": "search", "看书": "read", "看共享": "shared",
-                       "找书": "book", "找歌": "music", "搜资讯": "news", "查作品": "media", "看视频": "video"}
+                       "找书": "book", "找歌": "music", "搜资讯": "news", "查作品": "media", "看视频": "video",
+                       "看网页": "webpage", "看视频画面": "video_frames"}
             act_kind = act_map[look[0]]
             await emit_activity(aid, act_kind, look[1], channel=channel)
+            vis_tok = None
+            use_vision_slot = False
             try:
                 if look[0] == "查维基":
                     wiki_res = await lookup_wiki_for_resident(aid, look[1], trigger="chat")
                     more = (extra + "\n" if extra else "") + habitat.format_wiki_for_prompt(wiki_res)
+                elif look[0] in REMOTE_VERB_TO_KIND:
+                    r_kind = REMOTE_VERB_TO_KIND[look[0]]
+                    r_res, r_img_path = await lookup_remote_for_resident(aid, r_kind, look[1], trigger="chat")
+                    can_see = bool(r_img_path and agent_can_vision(agent))
+                    if can_see:
+                        vis_tok = CURRENT_IMAGE.set(r_img_path)
+                        use_vision_slot = bool((agent.get("slots") or {}).get("vision"))
+                    more = (extra + "\n" if extra else "") + habitat.format_remote_for_prompt(r_kind, r_res, can_see_image=can_see)
                 elif look[0] in DISCOVERY_VERB_TO_CAT:
                     cat = DISCOVERY_VERB_TO_CAT[look[0]]
                     d_res = await lookup_discovery_for_resident(aid, cat, look[1], trigger="chat")
@@ -2915,15 +2963,18 @@ async def speak(agent, channel, tier, topic, extra="", hops=0):
                     more = f"{extra}（你翻了聊天记录和日记，搜“{look[1]}”，找到：\n{found}\n根据这些来回答，不要再搜索。）"
                 try:
                     prompt = build_prompt(agent, channel, recent(channel, CFG["context_messages"]), more)
-                    follow_agent = resolve_slot_agent(agent, "web" if online else ("think" if tier == "strong" else "chat"))
+                    follow_slot = "web" if online else ("vision" if use_vision_slot else ("think" if tier == "strong" else "chat"))
+                    follow_agent = resolve_slot_agent(agent, follow_slot)
                     text, acts = parse_actions(clean(agent, await generate(follow_agent, prompt, tier, topic, web=online, turn=turn)))
-                    acts = [a for a in acts if a[0] not in ("搜索", "上网", "查维基", "看书", "看共享", "找书", "找歌", "搜资讯", "查作品", "看视频")]
+                    acts = [a for a in acts if a[0] not in ("搜索", "上网", "查维基", "看书", "看共享", "找书", "找歌", "搜资讯", "查作品", "看视频", "看网页", "看视频画面")]
                 except GeminiTurnSkipped:
                     return ""
                 except Exception as e:
                     print(f"[{aid}] {look[0]} follow-up: {str(e)[:160]}")
                     text, acts = "", []
             finally:
+                if vis_tok is not None:
+                    CURRENT_IMAGE.reset(vis_tok)
                 await emit_activity(aid, "", channel=channel)
         CURRENT_CHANNEL.reset(ch_token)
         bubbles = split_bubbles(agent, channel, text, used) if text else []
@@ -3090,8 +3141,95 @@ REAL_IMPULSE = (
 )
 
 
+REMOTE_VERB_TO_KIND = {
+    "看网页": "webpage",
+    "看视频画面": "video_frames",
+}
+
+_remote_sem_state = {"loop": None, "limit": None, "sem": None}
+
+
+def remote_semaphore():
+    """House-wide remote sandbox concurrency limiter (default 1), bound lazily to the active event loop."""
+    loop = asyncio.get_running_loop()
+    limit = max(1, int(remote_worker_cfg().get("max_concurrent", 1) or 1))
+    if (_remote_sem_state["loop"] is not loop
+            or _remote_sem_state["limit"] != limit
+            or _remote_sem_state["sem"] is None):
+        _remote_sem_state.update(loop=loop, limit=limit, sem=asyncio.Semaphore(limit))
+    return _remote_sem_state["sem"]
+
+
+def save_remote_capture(image_b64):
+    """Persist a base64 JPEG/PNG returned by the remote worker into UPLOAD_DIR and return (sha, path)."""
+    b64 = str(image_b64 or "").strip()
+    if not b64:
+        return "", None
+    try:
+        raw = base64.b64decode(b64, validate=True)
+    except Exception:
+        return "", None
+    if not raw or len(raw) > 2_500_000:
+        return "", None
+    if not (raw.startswith(b"\xff\xd8\xff") or raw.startswith(b"\x89PNG")):
+        return "", None
+    sha = hashlib.sha256(raw).hexdigest()
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    out = image_path(sha)
+    if not out.exists():
+        out.write_bytes(raw)
+    return sha, out
+
+
+async def lookup_remote_for_resident(aid, kind, query, *, trigger="chat"):
+    """Dispatch a webpage screenshot or video storyboard job to the remote sandbox (Instabox)."""
+    cfg = remote_worker_cfg()
+    if not cfg.get("enabled", False):
+        return {"ok": False, "mode": kind, "url": str(query or "")[:200], "error": "远程工作节点未开启"}, None
+    day = diary_day()
+    limit = int(cfg.get("daily_limit", 12) or 12)
+    if habitat.count_discovery_today(aid, day, DATA_DIR, category=kind) >= limit:
+        return {"ok": False, "mode": kind, "url": str(query or "")[:200], "error": f"今日远程{('网页' if kind == 'webpage' else '视频画面')}次数已达上限（{limit}次）"}, None
+    async with remote_semaphore():
+        if kind == "webpage":
+            res = await habitat.fetch_remote_webpage(query, cfg)
+        else:
+            res = await habitat.fetch_remote_video_frames(query, cfg)
+    sha, img_p = save_remote_capture(res.get("image_b64", ""))
+    public_res = {k: v for k, v in res.items() if k != "image_b64"}
+    if sha:
+        public_res["image_sha"] = sha
+        public_res["image_url"] = f"/img/{sha}.jpg"
+    public_res["sources"] = [public_res.get("method") or "instabox"]
+    habitat.record_discovery_log(aid, day, kind, query, public_res, DATA_DIR, trigger=trigger, image_sha=sha)
+    if public_res.get("ok") and world.enabled():
+        verb = "看网页" if kind == "webpage" else "看视频画面"
+        world.log("discover", [aid], f"{AGENTS[aid]['name']}用[{verb}]看了：{str(public_res.get('title') or query)[:32]}")
+    return public_res, img_p
+
+
+async def remote_impulse(aid, kind, query):
+    """Autonomous remote capture triggered during a resident's own time."""
+    if aid not in AGENTS:
+        return None
+    res, _img_p = await lookup_remote_for_resident(aid, kind, query, trigger="impulse")
+    if not res.get("ok"):
+        return res
+    title = str(res.get("title") or query)
+    snippet = str(res.get("description") or res.get("text") or "")[:220]
+    label = "远程网页" if kind == "webpage" else "视频画面"
+    kv_set("feed:" + aid, json.dumps({"ts": time.time(), "text": f"[{label} · {title}] {snippet}"}, ensure_ascii=False))
+    if world.enabled() and random.random() < CFG.get("world", {}).get("browse_share", 0.4):
+        ch = ai_group_channel() if random.random() < 0.4 and ai_group_channel() else "group"
+        await start_talk(ch, aid, f"（你刚才自己用远程节点看了「{title}」。想分享就随口说一句，不想就写 [不说话]。）", random.randint(1, 3))
+    return res
+
+
 def impulse_prompt():
-    return IMPULSE if world.life_sim_enabled() else REAL_IMPULSE
+    base = IMPULSE if world.life_sim_enabled() else REAL_IMPULSE
+    if remote_worker_enabled():
+        return base + "\n（也可使用 [看网页 网址] 或 [看视频画面 链接或BV号] 调用远程浏览器/抽帧节点。）"
+    return base
 
 
 async def impulse(aid):
@@ -3115,6 +3253,12 @@ async def impulse(aid):
     if wiki_q:
         asyncio.create_task(world.guard(wiki_impulse(aid, wiki_q)))
     for kind, arg, rest in acts:
+        if kind in REMOTE_VERB_TO_KIND:
+            rq = (arg + " " + rest).strip()
+            if rq:
+                asyncio.create_task(world.guard(remote_impulse(aid, REMOTE_VERB_TO_KIND[kind], rq)))
+            break
+    for kind, arg, rest in acts:
         if kind in DISCOVERY_VERB_TO_CAT:
             dq = (arg + " " + rest).strip()
             if dq:
@@ -3126,7 +3270,7 @@ async def impulse(aid):
     sh_q = next(((arg + " " + rest).strip() for kind, arg, rest in acts if kind == "看共享"), "")
     if any(kind == "看共享" for kind, _, _ in acts):
         asyncio.create_task(world.guard(shared_impulse(aid, sh_q)))
-    await apply_actions(agent, ch, [a for a in acts if a[0] not in ("上网", "搜索", "查维基", "看书", "看共享", "找书", "找歌", "搜资讯", "查作品", "看视频")], 1)
+    await apply_actions(agent, ch, [a for a in acts if a[0] not in ("上网", "搜索", "查维基", "看书", "看共享", "找书", "找歌", "搜资讯", "查作品", "看视频", "看网页", "看视频画面")], 1)
     return acts
 
 
@@ -6106,6 +6250,43 @@ async def admin_discover(request: Request, kind: str = "book", q: str = "", shel
     )
 
 
+@app.get("/api/admin/remote/status")
+async def admin_remote_status(request: Request):
+    require_user(request)
+    cfg = remote_worker_cfg()
+    probe = await habitat.probe_remote_worker(cfg) if cfg.get("ssh_host") or cfg.get("enabled") else {"ok": False, "error": "尚未配置远程节点"}
+    return {
+        "enabled": bool(cfg.get("enabled", False)),
+        "ssh_host": str(cfg.get("ssh_host") or "instabox"),
+        "timeout": int(cfg.get("timeout", 45) or 45),
+        "daily_limit": int(cfg.get("daily_limit", 12) or 12),
+        "frames": int(cfg.get("frames", 6) or 6),
+        "probe": probe,
+    }
+
+
+@app.get("/api/admin/remote/test")
+async def admin_remote_test(request: Request, kind: str = "webpage", q: str = ""):
+    require_user(request)
+    k = str(kind or "webpage").strip().lower()
+    if k not in ("webpage", "video_frames"):
+        raise HTTPException(400, f"不支持的远程测试类型：{k}")
+    cfg = remote_worker_cfg()
+    if not cfg.get("ssh_host") and not cfg.get("enabled"):
+        return {"ok": False, "mode": k, "error": "尚未配置远程节点"}
+    async with remote_semaphore():
+        if k == "webpage":
+            res = await habitat.fetch_remote_webpage(q, cfg)
+        else:
+            res = await habitat.fetch_remote_video_frames(q, cfg)
+    sha, _ = save_remote_capture(res.get("image_b64", ""))
+    out = {key: val for key, val in res.items() if key != "image_b64"}
+    if sha:
+        out["image_sha"] = sha
+        out["image_url"] = f"/img/{sha}.jpg"
+    return out
+
+
 @app.post("/api/admin/work")
 async def admin_work(request: Request):
     require_user(request)
@@ -6198,6 +6379,11 @@ def settings_view():
             "discovery_enabled": (CFG.get("discovery") or {}).get("enabled", True) is not False,
             "discovery_providers": habitat.list_discovery_providers(CFG.get("discovery") or {}),
             "discovery_categories": habitat.DISCOVERY_CATEGORIES,
+            "remote_worker_enabled": bool(remote_worker_cfg().get("enabled", False)),
+            "remote_worker_host": str(remote_worker_cfg().get("ssh_host") or "instabox"),
+            "remote_worker_timeout": int(remote_worker_cfg().get("timeout", 45) or 45),
+            "remote_worker_daily_limit": int(remote_worker_cfg().get("daily_limit", 12) or 12),
+            "remote_worker_frames": int(remote_worker_cfg().get("frames", 6) or 6),
             "helper": CFG.get("memory", {}).get("summarizer", ""), "helper_now": helper_agent()["id"] if AGENTS else ""}
 
 
@@ -6253,6 +6439,21 @@ async def admin_settings_save(request: Request):
                 trigger_feeds = True
         if "discovery_enabled" in body:
             CFG.setdefault("discovery", {})["enabled"] = bool(body.get("discovery_enabled"))
+        if any(k in body for k in ("remote_worker_enabled", "remote_worker_host", "remote_worker_timeout", "remote_worker_daily_limit", "remote_worker_frames")):
+            rw = CFG.setdefault("remote_worker", {})
+            if "remote_worker_enabled" in body:
+                rw["enabled"] = bool(body.get("remote_worker_enabled"))
+            if "remote_worker_host" in body:
+                h = str(body.get("remote_worker_host") or "instabox").strip()[:60] or "instabox"
+                if not re.fullmatch(r"[A-Za-z0-9._-]+", h):
+                    raise HTTPException(400, "remote_worker_host 只能包含字母、数字、点、下划线和连字符")
+                rw["ssh_host"] = h
+            if "remote_worker_timeout" in body:
+                rw["timeout"] = clean_number(body.get("remote_worker_timeout"), 10, 180, 45, whole=True)
+            if "remote_worker_daily_limit" in body:
+                rw["daily_limit"] = clean_number(body.get("remote_worker_daily_limit"), 1, 100, 12, whole=True)
+            if "remote_worker_frames" in body:
+                rw["frames"] = clean_number(body.get("remote_worker_frames"), 1, 9, 6, whole=True)
         if any(k in body for k in ("news_feed_enabled", "news_categories", "news_slots", "news_exclude_regex", "news_custom_feeds")):
             nf = CFG.setdefault("news_feed", {})
             old_en = bool(nf.get("enabled"))

@@ -791,6 +791,18 @@ async function loadSettings() {
       }</div>
       <label>自定义补充 RSS 源（每行一条：<code>分类|名称|URL</code>，分类可选 tech/science/acg/general）</label>
       <textarea id="stCustomFeeds" rows="3" placeholder="tech|某独立博客|https://example.com/feed.xml">${esc((s.news_custom_feeds || []).map(f => `${f.category || 'general'}|${f.name || 'RSS'}|${f.url || ''}`).join('\n'))}</textarea>
+      <div class="fsec">🖥️ 远程工作节点（Instabox 浏览器 & 视频抽帧）</div>
+      <label class="chk"><input type="checkbox" id="stRemoteEn" ${s.remote_worker_enabled ? 'checked' : ''}>启用远程工作节点（开放 <code>[看网页]</code> 截图与 <code>[看视频画面]</code> 抽帧拼图）</label>
+      <div class="frow">
+        <div><label>SSH 别名</label><input id="stRemoteHost" value="${esc(s.remote_worker_host || 'instabox')}" placeholder="instabox"></div>
+        <div><label>超时（秒）</label><input id="stRemoteTimeout" type="number" min="10" max="180" value="${s.remote_worker_timeout ?? 45}"></div>
+        <div><label>每人每日上限</label><input id="stRemoteLimit" type="number" min="1" max="100" value="${s.remote_worker_daily_limit ?? 12}"></div>
+        <div><label>视频抽帧数</label><input id="stRemoteFrames" type="number" min="1" max="9" value="${s.remote_worker_frames ?? 6}"></div>
+      </div>
+      <div style="margin:6px 0 4px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <button type="button" class="ghost" id="stRemoteProbe">🔍 测试远程节点连通</button>
+        <span class="hint" id="stRemoteMsg" style="margin:0"></span>
+      </div>
       <div class="fsec">游客</div>
       <label class="chk"><input type="checkbox" id="stGuest" ${s.guest_chat ? 'checked' : ''}>没登录的人也能看大群聊天</label>
       <label class="chk"><input type="checkbox" id="stGuestW" ${s.guest_world ? 'checked' : ''}>游客还能看冰箱、便签和小屋日志</label>
@@ -828,6 +840,28 @@ async function loadSettings() {
       }
     };
   }
+  if ($('stRemoteProbe')) {
+    $('stRemoteProbe').onclick = async () => {
+      const btn = $('stRemoteProbe');
+      const msg = $('stRemoteMsg');
+      btn.disabled = true;
+      msg.textContent = '探测中…';
+      try {
+        const r = await api('/api/admin/remote/status');
+        const p = r.probe || {};
+        if (!p.ok) {
+          msg.textContent = `未就绪：${p.error || '连接失败'}`;
+          return;
+        }
+        const okTools = Object.entries(p.tools || {}).filter(([, v]) => v).map(([k]) => k).join('/');
+        msg.textContent = `✓ ${p.hostname} · 工具：${okTools} · 盘余 / ${p.disk_root_free_gb}G, /data ${p.disk_data_free_gb}G`;
+      } catch (err) {
+        msg.textContent = '探测失败：' + err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  }
   $('setForm').onsubmit = async e => {
     e.preventDefault();
     try {
@@ -846,6 +880,11 @@ async function loadSettings() {
         news_exclude_regex: $('stNewsExcl').value,
         news_custom_feeds: $('stCustomFeeds').value,
         discovery_enabled: $('stDiscEn').checked,
+        remote_worker_enabled: $('stRemoteEn').checked,
+        remote_worker_host: $('stRemoteHost').value.trim(),
+        remote_worker_timeout: $('stRemoteTimeout').value,
+        remote_worker_daily_limit: $('stRemoteLimit').value,
+        remote_worker_frames: $('stRemoteFrames').value,
         guest_chat: $('stGuest').checked,
         guest_world: $('stGuestW').checked, think_mode: $('stThinkMode').value,
       });
