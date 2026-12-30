@@ -2157,10 +2157,25 @@ async def _prov_bilibili_video(client, query: str, cfg: dict) -> list[dict]:
                 return []
     if not bvid:
         return []
+    hdrs = {"Referer": "https://www.bilibili.com/"}
+    try:
+        spi_r = await client.get(
+            "https://api.bilibili.com/x/frontend/finger/spi",
+            headers=hdrs,
+            timeout=5.0,
+        )
+        if spi_r.status_code < 400:
+            spi_data = (spi_r.json() or {}).get("data") or {}
+            b3 = str(spi_data.get("b_3") or "").strip()
+            b4 = str(spi_data.get("b_4") or "").strip()
+            if b3 or b4:
+                hdrs["Cookie"] = f"buvid3={b3}; buvid4={b4}"
+    except Exception:
+        pass
     r = await client.get(
         "https://api.bilibili.com/x/web-interface/view",
         params={"bvid": bvid},
-        headers={"Referer": "https://www.bilibili.com/"},
+        headers=hdrs,
     )
     if r.status_code >= 400:
         return []
@@ -2887,6 +2902,7 @@ def normalize_video_target(raw: str) -> tuple[bool, str]:
 
 REMOTE_WORKER_SCRIPT = r'''
 import base64
+import hashlib
 import html as _html
 import io
 import ipaddress
@@ -3106,9 +3122,25 @@ def do_webpage(payload):
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
+def bili_cookie_header():
+    try:
+        raw = http_get_bytes("https://api.bilibili.com/x/frontend/finger/spi", headers={"Referer": "https://www.bilibili.com/"}, timeout=6)
+        data = (json.loads(raw.decode("utf-8", "ignore")) or {}).get("data") or {}
+        b3 = str(data.get("b_3") or "").strip()
+        b4 = str(data.get("b_4") or "").strip()
+        if b3 or b4:
+            return f"buvid3={b3}; buvid4={b4}"
+    except Exception:
+        pass
+    return ""
+
+
 def bili_videoshot(bvid, max_frames=6):
     from PIL import Image
     hdrs = {"Referer": "https://www.bilibili.com/", "Accept": "application/json"}
+    ck = bili_cookie_header()
+    if ck:
+        hdrs["Cookie"] = ck
     title = owner = desc = pic_url = ""
     dur = 0
     cid = None
@@ -3242,25 +3274,64 @@ def yt_meta_and_thumb(vid, work_dir):
             author = author or str(oe.get("author_name") or "").strip()
         except Exception:
             pass
+    if not desc:
+        try:
+            wh = http_get_bytes(f"https://www.youtube.com/watch?v={vid}&hl=zh-CN", timeout=6, max_bytes=350_000).decode("utf-8", "ignore")
+            md = re.search(r'<meta[^>]+name=["\']description["\'][^>]+content=["\']([^"\']*)["\']', wh, re.I)
+            if md:
+                cand_desc = _html.unescape(md.group(1)).strip()[:1000]
+                if "Enjoy the videos and music" not in cand_desc and "在 YouTube 上畅享" not in cand_desc:
+                    desc = cand_desc
+        except Exception:
+            pass
+
+    tiles = []
+    seen_hashes = set()
+
+    def _try_img(urls, label):
+        for cand in urls:
+            try:
+                raw = http_get_bytes(cand, timeout=8)
+                if len(raw) <= 2500:
+                    continue
+                hsh = hashlib.sha256(raw).hexdigest()
+                if hsh in seen_hashes:
+                    continue
+                with Image.open(io.BytesIO(raw)) as im:
+                    if im.width < 300:
+                        continue
+                    tiles.append((im.copy(), label))
+                    seen_hashes.add(hsh)
+                    return True
+            except Exception:
+                continue
+        return False
+
+    _try_img((f"https://i.ytimg.com/vi/{vid}/sddefault.jpg", f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"), "Cover")
+    for idx in (1, 2, 3):
+        _try_img((f"https://i.ytimg.com/vi/{vid}/hq{idx}.jpg", f"https://i.ytimg.com/vi/{vid}/{idx}.jpg"), f"Scene {idx}/3")
+
     img_b64 = ""
     w = h = 0
     method = "metadata_only"
-    for cand in (f"https://i.ytimg.com/vi/{vid}/sddefault.jpg", f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"):
-        try:
-            raw = http_get_bytes(cand, timeout=8)
-            if len(raw) > 2000:
-                with Image.open(io.BytesIO(raw)) as im:
-                    img_b64, w, h = to_jpeg_b64(im, max_w=1200, quality=82)
-                    method = "thumbnail"
-                    break
-        except Exception:
-            continue
-    if not img_b64:
+    frames_out = 0
+    if len(tiles) >= 2:
+        collage = make_collage(tiles, cols=2)
+        if collage:
+            img_b64, w, h = to_jpeg_b64(collage, max_w=1200, quality=82)
+            method = "youtube_thumbs"
+            frames_out = len(tiles)
+    elif len(tiles) == 1:
+        img_b64, w, h = to_jpeg_b64(tiles[0][0], max_w=1200, quality=82)
+        method = "thumbnail"
+        frames_out = 1
+    else:
         shot, _dom = run_chromium_capture(f"https://www.youtube.com/watch?v={vid}", work_dir)
         if shot and shot.is_file():
             with Image.open(shot) as im:
                 img_b64, w, h = to_jpeg_b64(im, max_w=1200, quality=80)
                 method = "page_screenshot"
+                frames_out = 1
     return {
         "ok": bool(title or img_b64),
         "mode": "video_frames",
@@ -3275,7 +3346,7 @@ def yt_meta_and_thumb(vid, work_dir):
         "image_b64": img_b64,
         "width": w,
         "height": h,
-        "frames": 1 if img_b64 else 0,
+        "frames": frames_out,
     }
 
 
@@ -3556,6 +3627,7 @@ def format_remote_for_prompt(kind: str, result: dict, *, can_see_image: bool = F
         "chromium_screenshot": "远程浏览器网页截图",
         "bilibili_videoshot": f"B站雪碧图分镜拼图（{result.get('frames', 0)} 帧，带时间戳）",
         "ytdlp_ffmpeg": f"视频抽帧拼图（{result.get('frames', 0)} 帧，带时间戳）",
+        "youtube_thumbs": f"YouTube 封面 + 正片多段自动抽帧拼图（共 {result.get('frames', 0)} 帧；受机房 IP 限制暂未拿到字幕与更多细帧，请照实际看到的画面说，不要脑补没看到的片段）",
         "thumbnail": "视频封面图（平台限制暂未抽到多帧，请不要脑补未看到的画面）",
         "page_screenshot": "视频播放页截图（平台限制暂未抽到多帧）",
     }.get(method, "远程截图")

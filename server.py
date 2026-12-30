@@ -1767,6 +1767,13 @@ def _text_of(obj):
     return ""
 
 
+def _agy_model_has_effort(model):
+    m = str(model or "").strip()
+    if not m:
+        return False
+    return bool(re.search(r"(?:-(?:none|low|medium|high|xhigh|max)|\((?:none|low|medium|high|xhigh|max)\))\s*$", m, re.I))
+
+
 async def gen_agy_cli(route, model, prompt, tier, topic):
     stream = len(prompt) > 24000  # Windows command-line limit: long prompts go by stdin
     is_work = route.get("_mode") == "work" and bool(route.get("_workdir"))
@@ -1777,8 +1784,11 @@ async def gen_agy_cli(route, model, prompt, tier, topic):
         args = ["agy"]
         if model:
             args += ["--model", model]
-        if tier == "strong":
-            args += ["--effort", "high"]
+        eff = str(route.get("effort") or "").strip().lower()
+        if not eff and tier == "strong":
+            eff = "high"
+        if eff and not _agy_model_has_effort(model):
+            args += ["--effort", eff]
         args += ["--add-dir", str(work), "--disable-slash-commands", "--print-timeout",
                  f"{max(cli_timeout(route) // 60, 1)}m"]
         if stream:
@@ -2599,7 +2609,8 @@ async def generate(agent, prompt, tier, topic, web=False, turn=None):
                 break
             except Exception as e:
                 if cli_fallback:
-                    gemini_say(f"agy fallback failed ({type(e).__name__})")
+                    err_brief = re.sub(r"\s+", " ", str(e or "")).strip()[:180]
+                    gemini_say(f"agy fallback failed ({type(e).__name__}): {err_brief}" if err_brief else f"agy fallback failed ({type(e).__name__})")
                     raise GeminiTurnSkipped() from None
                 err_s = str(e)
                 errors.append(f"{model or route['provider']}: {err_s[:120] or type(e).__name__}")
@@ -5815,6 +5826,12 @@ async def admin_route_save(request: Request):
         raise HTTPException(400, "接口地址要以 http:// 或 https:// 开头")
     key_env = str(body.get("key_env", "")).strip().upper()
     api_key = str(body.get("api_key", "")).strip()
+    if provider in CLI_BINARIES or provider == "mock":
+        base_url = ""
+        key_env = ""
+        api_key = ""
+    elif provider == "gemini_api":
+        base_url = ""
     if api_key and not key_env:
         key_env = f"AIHOUSE_ROUTE_{rid.upper()}_API_KEY"
     if key_env and not re.fullmatch(r"[A-Z][A-Z0-9_]{2,60}(KEY|TOKEN)", key_env):

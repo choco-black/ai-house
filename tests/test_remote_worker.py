@@ -241,6 +241,111 @@ class TestRemoteWorker(unittest.TestCase):
         self.assertEqual(sj["remote_worker_daily_limit"], 20)
         self.assertEqual(sj["remote_worker_frames"], 9)
 
+    def test_remote_worker_script_compiles_and_has_video_fixes(self):
+        h = self.srv.habitat
+        code = compile(h.REMOTE_WORKER_SCRIPT, "<ibx>", "exec")
+        self.assertIsNotNone(code)
+        self.assertIn("finger/spi", h.REMOTE_WORKER_SCRIPT)
+        self.assertIn("hq{idx}.jpg", h.REMOTE_WORKER_SCRIPT)
+        self.assertIn("youtube_thumbs", h.REMOTE_WORKER_SCRIPT)
+
+    def test_format_remote_youtube_thumbs_prompt(self):
+        h = self.srv.habitat
+        txt = h.format_remote_for_prompt(
+            "video_frames",
+            {
+                "ok": True,
+                "title": "Sample YT",
+                "url": "https://www.youtube.com/watch?v=9SNxScDNHBQ",
+                "method": "youtube_thumbs",
+                "frames": 4,
+                "image_sha": "abc123",
+            },
+            can_see_image=True,
+        )
+        self.assertIn("4 帧", txt)
+        self.assertIn("不要脑补", txt)
+
+    def test_agy_model_has_effort(self):
+        fn = self.srv._agy_model_has_effort
+        self.assertTrue(fn("gemini-4-hydrogen-low"))
+        self.assertTrue(fn("Gemini Neon (High)"))
+        self.assertTrue(fn("claude-opus-5-5-high"))
+        self.assertTrue(fn("gemini-4-neon-xhigh"))
+        self.assertFalse(fn("claude-sonnet-5-5"))
+        self.assertFalse(fn("gemini-helium"))
+        self.assertFalse(fn(""))
+
+    def test_admin_route_strips_cli_stale_fields(self):
+        r_cli = self.client.post("/api/admin/route", json={
+            "id": "agy_test",
+            "name": "AGY Test",
+            "provider": "agy_cli",
+            "base_url": "https://api.example.com/v1",
+            "key_env": "GEMINI_API_KEY",
+            "light": "gemini-4-hydrogen-low",
+            "strong": "gemini-4-neon-high",
+        })
+        self.assertEqual(r_cli.status_code, 200)
+        rc = r_cli.json()["route"]
+        self.assertEqual(rc.get("base_url", ""), "")
+        self.assertEqual(rc.get("key_env", ""), "")
+        self.assertEqual(rc.get("light"), "gemini-4-hydrogen-low")
+        self.assertEqual(rc.get("strong"), "gemini-4-neon-high")
+
+        r_api = self.client.post("/api/admin/route", json={
+            "id": "api_test",
+            "name": "API Test",
+            "provider": "api",
+            "base_url": "https://api.example.com/v1",
+            "key_env": "EXAMPLE_API_KEY",
+            "light": "demo-model",
+        })
+        self.assertEqual(r_api.status_code, 200)
+        ra = r_api.json()["route"]
+        self.assertEqual(ra.get("base_url"), "https://api.example.com/v1")
+        self.assertEqual(ra.get("key_env"), "EXAMPLE_API_KEY")
+
+    def test_bilibili_video_provider_uses_spi_cookie(self):
+        h = self.srv.habitat
+        calls = []
+
+        class FakeResp:
+            def __init__(self, status_code, payload=None, content=b""):
+                self.status_code = status_code
+                self._payload = payload or {}
+                self.content = content
+
+            def json(self):
+                return self._payload
+
+        class FakeClient:
+            async def get(self, url, params=None, headers=None, timeout=None, follow_redirects=False):
+                calls.append((url, dict(headers or {})))
+                if "finger/spi" in url:
+                    return FakeResp(200, {"code": 0, "data": {"b_3": "B3TEST", "b_4": "B4TEST"}})
+                if "web-interface/view" in url:
+                    return FakeResp(200, {
+                        "code": 0,
+                        "data": {
+                            "title": "Test Bili",
+                            "owner": {"name": "Tester"},
+                            "tname": "Tech",
+                            "duration": 65,
+                            "stat": {"view": 100, "like": 10, "coin": 5},
+                            "desc": "hello",
+                            "cid": 12345,
+                        },
+                    })
+                return FakeResp(200, content=b"<i><d>nice</d></i>")
+
+        res = asyncio.run(h._prov_bilibili_video(FakeClient(), "BV1xx411c7mD", {}))
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["title"], "Test Bili")
+        view_calls = [hdrs for url, hdrs in calls if "web-interface/view" in url]
+        self.assertEqual(len(view_calls), 1)
+        self.assertEqual(view_calls[0].get("Cookie"), "buvid3=B3TEST; buvid4=B4TEST")
+
 
 if __name__ == "__main__":
     unittest.main()

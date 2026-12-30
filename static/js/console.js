@@ -101,7 +101,12 @@ async function loadRoutes() {
         : h.ready
         ? '<span class="rt ok">✓ 就绪</span>'
         : `<span class="rt no" title="${esc(h.reason || '')}">✗ ${esc(h.reason || '不可用')}</span>`;
-      const modelShow = r.model ? modelsText(r.model) : [modelsText(r.light), modelsText(r.strong)].filter(Boolean).join(' / ') || '默认';
+      const lightTxt = modelsText(r.light);
+      const strongTxt = modelsText(r.strong);
+      const fallbackTxt = modelsText(r.model) || '默认';
+      const modelShow = (lightTxt || strongTxt)
+        ? `日常: ${lightTxt || fallbackTxt} · 认真: ${strongTxt || fallbackTxt}`
+        : fallbackTxt;
       const caps = (r.capabilities || []).map(c => `<span class="cap">${esc(CAP_LABELS[c] || c)}</span>`).join('');
       const hasTools = (r.capabilities || []).includes('tools');
       return `<div class="rcard">
@@ -225,7 +230,7 @@ function routeDialog(r) {
     </div>
     <div id="rfApiRow"><label>接口地址 (base_url)</label><input id="rfBase" value="${esc(r.base_url || '')}" placeholder="https://api.deepseek.com"></div>
     <div class="frow">
-      <div><label>单模型名 (model，优先推荐)</label><input id="rfModel" value="${esc(modelsText(r.model))}" placeholder="如 gpt-6-luna / deepseek-chat"></div>
+      <div><label>通用模型 (model，日常/认真留空时生效)</label><input id="rfModel" value="${esc(modelsText(r.model))}" placeholder="如 gpt-6-luna / deepseek-chat"></div>
       <div><label>思考强度 effort</label><select id="rfEffort">
         <option value="" ${effortVal === '' ? 'selected' : ''}>默认</option>
         <option value="none" ${effortVal === 'none' ? 'selected' : ''}>none</option>
@@ -235,9 +240,10 @@ function routeDialog(r) {
       </select></div>
     </div>
     <div class="frow">
-      <div><label>日常模型 light（可留空）</label><input id="rfLight" value="${esc(modelsText(r.light))}"></div>
-      <div><label>认真模型 strong（可留空）</label><input id="rfStrong" value="${esc(modelsText(r.strong))}"></div>
+      <div><label>日常模型 light（优先于通用模型）</label><input id="rfLight" value="${esc(modelsText(r.light))}"></div>
+      <div><label>认真模型 strong（优先于通用模型）</label><input id="rfStrong" value="${esc(modelsText(r.strong))}"></div>
     </div>
+    <div class="hint" id="rfModelHint" style="margin:-4px 0 8px"></div>
     <div id="rfKeyRow" class="frow">
       <div><label>密钥变量名 (key_env)</label><input id="rfKeyEnv" value="${esc(r.key_env || '')}" placeholder="如 DEEPSEEK_API_KEY"></div>
       <div><label>API Key（留空不改）</label><input id="rfKey" type="password" autocomplete="off" placeholder="${r.key_set ? '已保存（结尾 ' + esc(r.key_tail || '····') + '）' : '粘贴 key'}"></div>
@@ -261,10 +267,20 @@ function routeDialog(r) {
     </div>
     <div class="err" id="rfErr"></div>`;
 
+  const MODEL_HINTS = {
+    agy_cli: 'Antigravity CLI 需用标准 ID（如 gemini-4-hydrogen-low / gemini-helium-medium / gemini-4-neon-high / claude-sonnet-5-5-low / claude-opus-5-5-high）；模型名自带档位后缀时无需额外选 effort。',
+    gemini_api: 'Gemini API 使用官方接口模型名（如 gemini-3.5-flash-lite / gemini-3.8-flash），与 agy CLI 命名不同。',
+    codex_cli: 'Codex CLI 填 OpenAI CLI 模型名（如 gpt-6-luna / gpt-6.1-terra / gpt-6.2-sol），走本机登录态无需 API Key。',
+    grok_cli: 'Grok CLI 填 Grok 模型名（如 grok-4.5 / grok-4.7），走本机登录态无需 API Key。',
+    opencode_cli: 'OpenCode CLI 填 provider/model（留空走默认模型），走本机配置无需在此填 Key。',
+    claude_cli: 'Claude Code CLI 填 Claude 模型名，走本机登录态无需 API Key。',
+  };
   const sync = () => {
     const p = $('rfProvider').value;
     $('rfApiRow').classList.toggle('hidden', !(p === 'api' || p === 'anthropic_api'));
     $('rfKeyRow').classList.toggle('hidden', !['api', 'anthropic_api', 'gemini_api'].includes(p));
+    const mh = $('rfModelHint');
+    if (mh) mh.textContent = MODEL_HINTS[p] || '只用一个模型时填“通用模型”即可；需要日常/认真分档时填下方两栏（分档优先于通用模型）。';
   };
   sync();
   $('rfProvider').onchange = sync;
@@ -280,14 +296,16 @@ function routeDialog(r) {
   $('routeForm').onsubmit = async e => {
     e.preventDefault();
     const selCaps = [...$('routeForm').querySelectorAll('input[name="rfCap"]:checked')].map(i => i.value);
+    const provider = $('rfProvider').value;
+    const isCliOrMock = ['claude_cli', 'codex_cli', 'grok_cli', 'agy_cli', 'opencode_cli', 'mock'].includes(provider);
     try {
       await api('/api/admin/route', {
         id: $('rfId').value.trim(),
         name: $('rfName').value.trim(),
-        provider: $('rfProvider').value,
-        base_url: $('rfBase').value.trim(),
-        key_env: $('rfKeyEnv').value.trim(),
-        api_key: $('rfKey').value.trim(),
+        provider,
+        base_url: isCliOrMock ? '' : $('rfBase').value.trim(),
+        key_env: isCliOrMock ? '' : $('rfKeyEnv').value.trim(),
+        api_key: isCliOrMock ? '' : $('rfKey').value.trim(),
         model: $('rfModel').value.trim(),
         light: $('rfLight').value.trim(),
         strong: $('rfStrong').value.trim(),
