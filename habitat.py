@@ -3108,20 +3108,25 @@ def do_webpage(payload):
 
 def bili_videoshot(bvid, max_frames=6):
     from PIL import Image
-    hdrs = {"Referer": "https://www.bilibili.com/"}
-    meta_raw = http_get_bytes(f"https://api.bilibili.com/x/web-interface/view?bvid={urllib.parse.quote(bvid)}", headers=hdrs, timeout=10)
-    meta_j = json.loads(meta_raw.decode("utf-8", "ignore"))
-    if meta_j.get("code") != 0 or not isinstance(meta_j.get("data"), dict):
-        return None
-    d = meta_j["data"]
-    title = str(d.get("title") or "").strip()
-    owner = str((d.get("owner") or {}).get("name") or "").strip()
-    dur = int(d.get("duration") or 0)
-    desc = str(d.get("desc") or "").strip()[:1000]
-    cid = d.get("cid")
-    pic_url = str(d.get("pic") or "").strip()
-    if pic_url.startswith("//"):
-        pic_url = "https:" + pic_url
+    hdrs = {"Referer": "https://www.bilibili.com/", "Accept": "application/json"}
+    title = owner = desc = pic_url = ""
+    dur = 0
+    cid = None
+    try:
+        meta_raw = http_get_bytes(f"https://api.bilibili.com/x/web-interface/view?bvid={urllib.parse.quote(bvid)}", headers=hdrs, timeout=10)
+        meta_j = json.loads(meta_raw.decode("utf-8", "ignore"))
+        if meta_j.get("code") == 0 and isinstance(meta_j.get("data"), dict):
+            d = meta_j["data"]
+            title = str(d.get("title") or "").strip()
+            owner = str((d.get("owner") or {}).get("name") or "").strip()
+            dur = int(d.get("duration") or 0)
+            desc = str(d.get("desc") or "").strip()[:1000]
+            cid = d.get("cid")
+            pic_url = str(d.get("pic") or "").strip()
+            if pic_url.startswith("//"):
+                pic_url = "https:" + pic_url
+    except Exception:
+        pass
 
     danmaku = []
     if cid:
@@ -3414,14 +3419,17 @@ def main():
         emit({"ok": False, "error": f"bad payload: {e}"})
         return
     mode = payload.get("mode", "")
-    if mode == "probe":
-        do_probe()
-    elif mode == "webpage":
-        do_webpage(payload)
-    elif mode == "video_frames":
-        do_video_frames(payload)
-    else:
-        emit({"ok": False, "error": f"unknown mode: {mode}"})
+    try:
+        if mode == "probe":
+            do_probe()
+        elif mode == "webpage":
+            do_webpage(payload)
+        elif mode == "video_frames":
+            do_video_frames(payload)
+        else:
+            emit({"ok": False, "error": f"unknown mode: {mode}"})
+    except Exception as e:
+        emit({"ok": False, "mode": mode, "error": f"{type(e).__name__}: {str(e)[:200]}"})
 
 
 if __name__ == "__main__":
