@@ -633,7 +633,10 @@ textarea#box:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .send { border: 0; border-radius: 10px; background: var(--accent); color: #fff; padding: 9px 16px; cursor: pointer; font-weight: 600; height: 40px; }
 .icon { border: 1px solid var(--line); border-radius: 10px; background: var(--elevated); height: 40px; width: 40px; cursor: pointer; font-size: 18px; }
 .icon:hover { background: var(--hover); }
-.chips { display: flex; gap: 6px; margin-bottom: 8px; overflow-x: auto; scrollbar-width: none; }
+.chips { display: flex; gap: 6px; margin-bottom: 8px; overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; padding-bottom: 2px; }
+.chips::-webkit-scrollbar { height: 4px; }
+.chips::-webkit-scrollbar-thumb { background: var(--line); border-radius: 999px; }
+.chips::-webkit-scrollbar-track { background: transparent; }
 .chip {
   border: 1px solid var(--line);
   background: var(--elevated);
@@ -661,8 +664,39 @@ textarea#box:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 }
 #pop button { display: flex; gap: 8px; align-items: center; width: 100%; border: 0; background: none; padding: 7px 10px; border-radius: 8px; cursor: pointer; text-align: left; }
 #pop button.sel, #pop button:hover { background: var(--hover); }
-#stkPop { padding: 8px; width: min(350px, calc(100vw - 28px)); }
-.stkTabs { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; margin-bottom: 6px; }
+#stkPop { padding: 8px; width: min(368px, calc(100vw - 28px)); }
+.stkTabsWrap { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; }
+.stkNav {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--elevated);
+  color: var(--ink-soft);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0;
+}
+.stkNav:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+.stkNav:disabled { opacity: 0.3; cursor: default; }
+.stkTabs {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  padding-bottom: 3px;
+}
+.stkTabs .chip { flex: none; }
+.stkTabs::-webkit-scrollbar { height: 4px; }
+.stkTabs::-webkit-scrollbar-thumb { background: var(--line); border-radius: 999px; }
+.stkTabs::-webkit-scrollbar-track { background: transparent; }
 .stkGrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; max-height: 280px; overflow-y: auto; }
 .stkGrid button { border: 0; background: none; padding: 2px; border-radius: 8px; cursor: pointer; }
 .stkGrid button:hover { background: var(--hover); }

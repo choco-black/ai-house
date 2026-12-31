@@ -414,6 +414,21 @@ export async function pat(target) {
   }
 }
 
+function bindHorizontalWheel(el) {
+  if (!el) return;
+  el.addEventListener(
+    'wheel',
+    e => {
+      if (el.scrollWidth <= el.clientWidth + 1) return;
+      if (Math.abs(e.deltaY) >= Math.abs(e.deltaX) && e.deltaY !== 0) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+      }
+    },
+    { passive: false }
+  );
+}
+
 let stkTab = null;
 function renderStickers() {
   const el = $('stkPop');
@@ -422,6 +437,7 @@ function renderStickers() {
     el.innerHTML = '<div style="padding:8px;color:var(--mute);font-size:13px">stickers 文件夹里还没有图</div>';
     return;
   }
+  const prevScroll = el.querySelector('.stkTabs')?.scrollLeft || 0;
   const owners = S.agents.filter(a => labels.some(l => l.startsWith(a.name)));
   const common = labels.filter(l => !owners.some(a => l.startsWith(a.name)));
   const tabs = [...owners.map(a => a.name), ...(common.length ? ['通用'] : [])];
@@ -430,7 +446,10 @@ function renderStickers() {
   }
   const shown = stkTab === '通用' ? common : labels.filter(l => l.startsWith(stkTab));
   el.innerHTML =
-    `<div class="stkTabs">${tabs.map(t => `<button type="button" class="chip ${t === stkTab ? 'on' : ''}" data-t="${esc(t)}">${esc(t)}</button>`).join('')}</div><div class="stkGrid">` +
+    `<div class="stkTabsWrap"><button type="button" class="stkNav" data-stk-dir="-1" aria-label="向左滚动" title="向左滚动">‹</button>` +
+    `<div class="stkTabs">${tabs.map(t => `<button type="button" class="chip ${t === stkTab ? 'on' : ''}" data-t="${esc(t)}">${esc(t)}</button>`).join('')}</div>` +
+    `<button type="button" class="stkNav" data-stk-dir="1" aria-label="向右滚动" title="向右滚动">›</button></div>` +
+    `<div class="stkGrid">` +
     shown
       .map(
         l =>
@@ -438,6 +457,32 @@ function renderStickers() {
       )
       .join('') +
     '</div>';
+  const tabsEl = el.querySelector('.stkTabs');
+  const prevBtn = el.querySelector('[data-stk-dir="-1"]');
+  const nextBtn = el.querySelector('[data-stk-dir="1"]');
+  tabsEl.scrollLeft = prevScroll;
+  const active = tabsEl.querySelector('.chip.on');
+  if (active) {
+    const tr = tabsEl.getBoundingClientRect();
+    const ar = active.getBoundingClientRect();
+    if (ar.left < tr.left) tabsEl.scrollLeft += ar.left - tr.left - 6;
+    else if (ar.right > tr.right) tabsEl.scrollLeft += ar.right - tr.right + 6;
+  }
+  const syncNav = () => {
+    const overflow = tabsEl.scrollWidth > tabsEl.clientWidth + 1;
+    prevBtn.classList.toggle('hidden', !overflow);
+    nextBtn.classList.toggle('hidden', !overflow);
+    if (overflow) {
+      prevBtn.disabled = tabsEl.scrollLeft <= 1;
+      nextBtn.disabled = tabsEl.scrollLeft + tabsEl.clientWidth >= tabsEl.scrollWidth - 1;
+    }
+  };
+  tabsEl.addEventListener('scroll', syncNav, { passive: true });
+  bindHorizontalWheel(tabsEl);
+  prevBtn.onclick = () => tabsEl.scrollBy({ left: -180, behavior: 'smooth' });
+  nextBtn.onclick = () => tabsEl.scrollBy({ left: 180, behavior: 'smooth' });
+  syncNav();
+  requestAnimationFrame(syncNav);
   el.querySelectorAll('[data-t]').forEach(b => {
     b.onclick = () => { stkTab = b.dataset.t; renderStickers(); };
   });
@@ -494,6 +539,7 @@ export function initChatEvents() {
   $('picBtn').onclick = () => $('picIn').click();
   $('picIn').onchange = e => { sendPic(e.target.files[0]); e.target.value = ''; };
   $('stkBtn').onclick = () => { if (!$('stkPop').classList.toggle('hidden')) renderStickers(); };
+  bindHorizontalWheel($('chips'));
   $('patBtn').onclick = () => pat(S.channel.slice(3));
   $('editGroup').onclick = () => hooks.onEditGroup(S.groups.find(g => g.id === S.channel));
   $('openSpaceBtn').onclick = () => { if (S.channel.startsWith('dm:')) hooks.onOpenSpace(S.channel.slice(3)); };
