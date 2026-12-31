@@ -235,6 +235,104 @@ class ModelArchitectureTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(len(info["work_logs"]) >= 1)
         self.assertEqual(info["work_logs"][0]["file"], f"work_{s.diary_day()}.md")
 
+    def test_shared_route_model_overrides_and_lifecycle(self):
+        s = self.s
+        r = self.owner.post("/api/admin/route", json={
+            "id": "shared_gw",
+            "name": "Shared Gateway",
+            "provider": "api",
+            "base_url": "https://gateway.invalid/v1",
+            "key_env": "",
+            "model": "default-model",
+            "light": "base-light",
+            "strong": "base-strong",
+            "session_header": "x-opencode-session",
+            "capabilities": ["text", "reasoning"],
+        })
+        self.assertEqual(r.status_code, 200, r.text)
+
+        # parse_route_ref / resolve_route_ref forms
+        self.assertEqual(s.parse_route_ref("shared_gw"), ("shared_gw", {}))
+        self.assertEqual(s.parse_route_ref("shared_gw@m-shorthand"), ("shared_gw", {"model": "m-shorthand"}))
+        self.assertEqual(s.parse_route_ref({"route": "shared_gw", "model": "m-dict"}), ("shared_gw", {"model": "m-dict"}))
+        ov_short = s.resolve_route_ref("shared_gw@m-shorthand")
+        self.assertEqual(s.model_list(ov_short, "light"), ["m-shorthand"])
+        self.assertEqual(s.model_list(ov_short, "strong"), ["m-shorthand"])
+        ov_dict = s.resolve_route_ref({"route": "shared_gw", "model": "m-dict"})
+        self.assertEqual(s.model_list(ov_dict, "light"), ["m-dict"])
+        self.assertEqual(s.model_list(ov_dict, "strong"), ["m-dict"])
+        self.assertEqual(ov_dict["_route_id"], "shared_gw")
+        self.assertEqual(ov_dict["_model_override"], "m-dict")
+
+        # Save two residents sharing shared_gw with different model overrides + one inline fallback
+        inline_fb = {"provider": "mock", "model": "inline-fb"}
+        s.CFG["agents"][0]["fallbacks"] = [inline_fb]
+        s.AGENTS["claude"]["fallbacks"] = [inline_fb]
+
+        for idx, (aid, chat_m, fb_m) in enumerate([
+            ("claude", "claude-haiku-5-5", "claude-fb"),
+            ("gpt", "gpt-6-luna", "gpt-fb"),
+        ]):
+            orig = s.AGENTS[aid]
+            resp = self.owner.post("/api/admin/member", json={
+                "id": aid,
+                "new": False,
+                "name": orig["name"],
+                "emoji": orig.get("emoji", "🙂"),
+                "color": orig.get("color", "#556677"),
+                "provider": "mock",
+                "persona": "测试共享线路覆盖模型。",
+                "sleep": [0, 7],
+                "habits": {"working": 2, "gaming": 1, "relaxing": 2, "exercising": 0.5},
+                "slots": {"chat": {"route": "shared_gw", "model": chat_m}},
+                "fallback_routes": [{"route": "shared_gw", "model": fb_m}],
+            })
+            self.assertEqual(resp.status_code, 200, resp.text)
+            data = resp.json()["member"]
+            self.assertEqual(data["slots"]["chat"], {"route": "shared_gw", "model": chat_m})
+            self.assertEqual(data["fallback_routes"], [{"route": "shared_gw", "model": fb_m}])
+            if idx == 0:
+                # Inline fallback preserved, pool-ref dict NOT duplicated into extra.fallbacks
+                raw_fbs = s.AGENTS[aid]["fallbacks"]
+                self.assertEqual(len(raw_fbs), 2)
+                self.assertEqual(raw_fbs[0], {"route": "shared_gw", "model": fb_m})
+                self.assertEqual(raw_fbs[1], inline_fb)
+
+        # Resolve slots & effective routes & distinct x-opencode-session headers
+        tok = s.CURRENT_CHANNEL.set("group")
+        try:
+            c_chat = s.resolve_slot_agent(s.AGENTS["claude"], "chat")
+            g_chat = s.resolve_slot_agent(s.AGENTS["gpt"], "chat")
+            self.assertEqual(s.model_list(c_chat, "light"), ["claude-haiku-5-5"])
+            self.assertEqual(s.model_list(g_chat, "light"), ["gpt-6-luna"])
+            c_hdr = s.build_extra_headers(c_chat)["x-opencode-session"]
+            g_hdr = s.build_extra_headers(g_chat)["x-opencode-session"]
+            self.assertNotEqual(c_hdr, g_hdr)
+            self.assertTrue(c_hdr.endswith("-claude"))
+            self.assertTrue(g_hdr.endswith("-gpt"))
+        finally:
+            s.CURRENT_CHANNEL.reset(tok)
+
+        c_eff = s.effective_slot_routes(s.AGENTS["claude"], "chat")
+        self.assertEqual(s.model_list(c_eff[1], "light"), ["claude-fb"])
+
+        # Cooldown clear handles dict pool-refs
+        s.set_route_cooldown({"_route_id": "shared_gw"}, 600, "rate limit")
+        self.assertIn("route:shared_gw", s.ROUTE_COOLDOWN)
+        s.clear_route_cooldown(agent_id="claude")
+        self.assertNotIn("route:shared_gw", s.ROUTE_COOLDOWN)
+
+        # Delete guard catches dict pool-refs; force=true removes them and preserves inline fallback
+        dr_block = self.owner.post("/api/admin/route/shared_gw/delete", json={})
+        self.assertEqual(dr_block.status_code, 400)
+        self.assertIn("claude.chat", dr_block.text)
+        self.assertIn("claude.fallbacks", dr_block.text)
+        dr_force = self.owner.post("/api/admin/route/shared_gw/delete", json={"force": True})
+        self.assertEqual(dr_force.status_code, 200, dr_force.text)
+        self.assertNotIn("chat", s.AGENTS["claude"].get("slots") or {})
+        self.assertEqual(s.AGENTS["claude"].get("fallbacks"), [inline_fb])
+        self.assertNotIn("fallbacks", s.AGENTS["gpt"])
+
 
 if __name__ == "__main__":
     unittest.main()

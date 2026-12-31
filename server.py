@@ -180,7 +180,10 @@ def build_extra_headers(route):
     day = house_now().strftime("%Y%m%d")
     route_id = route.get("_route_id") or route.get("id") or route.get("provider") or "api"
     channel = CURRENT_CHANNEL.get() or "default"
-    sid = f"aihouse-{_ascii_slug(route_id, 'api')}-{_ascii_slug(channel, 'default')}-{day}"[:128]
+    sid_parts = f"aihouse-{_ascii_slug(route_id, 'api')}-{_ascii_slug(channel, 'default')}-{day}"
+    if route.get("_model_override") and route.get("id") and route.get("id") != route_id:
+        sid_parts = f"{sid_parts}-{_ascii_slug(route['id'], 'a')}"
+    sid = sid_parts[:128]
     out = {}
     sess_hdr = str(route.get("session_header") or "").strip()
     if sess_hdr and re.fullmatch(r"[A-Za-z0-9-]+", sess_hdr):
@@ -2150,8 +2153,9 @@ def clear_route_cooldown(route=None, *, key=None, agent_id="", route_id=""):
             slots = agent.get("slots") if isinstance(agent.get("slots"), dict) else {}
             refs = [*slots.values(), *(agent.get("fallbacks") or []), *(agent.get("preferred_routes") or [])]
             for ref in refs:
-                if isinstance(ref, str) and ref.strip():
-                    ROUTE_COOLDOWN.pop(f"route:{ref.strip()}", None)
+                rid = route_ref_id(ref)
+                if rid:
+                    ROUTE_COOLDOWN.pop(f"route:{rid}", None)
         return
     ROUTE_COOLDOWN.clear()
 
@@ -2197,7 +2201,7 @@ _ROUTE_OVERRIDE_CLEAR_KEYS = {
     "provider", "base_url", "key_env", "light", "strong", "model",
     "effort", "reasoning_effort", "thinking", "thinking_switch", "enable_thinking",
     "free_tier", "session_header", "extra_headers", "capabilities",
-    "vision", "web_search", "cooldown_s", "_route_id",
+    "vision", "web_search", "cooldown_s", "_route_id", "_model_override",
     "token_quota", "budget", "cny_per_million", "work_max_turns", "tiers",
 }
 
@@ -2205,7 +2209,7 @@ _ROUTE_OVERRIDE_CLEAR_KEYS = {
 def _resolve_override_route(agent, override):
     if override is None or override == {}:
         return dict(agent)
-    if isinstance(override, str):
+    if route_ref_id(override):
         card = resolve_route_ref(override)
         if not card:
             return None
@@ -2247,15 +2251,75 @@ def route_pool():
     return pool if isinstance(pool, dict) else {}
 
 
-def resolve_route_ref(ref):
+def parse_route_ref(ref):
     if isinstance(ref, str):
-        rid = ref.strip()
-        if not rid:
-            return None
-        card = route_pool().get(rid)
-        if isinstance(card, dict):
-            return {**card, "_route_id": rid}
+        s = ref.strip()
+        if not s:
+            return (None, None)
+        if "@" in s:
+            rid, ov_m = s.split("@", 1)
+            rid = rid.strip()
+            ov_m = ov_m.strip()
+            if rid:
+                return (rid, {"model": as_models(ov_m)} if ov_m else {})
+            return (None, None)
+        return (s, {})
+    if isinstance(ref, dict) and isinstance(ref.get("route"), str) and ref["route"].strip():
+        rid = ref["route"].strip()
+        ov = {}
+        for k in ("model", "light", "strong"):
+            if ref.get(k) not in (None, ""):
+                m = as_models(ref.get(k))
+                if m:
+                    ov[k] = m
+        if ref.get("effort") not in (None, ""):
+            ov["effort"] = str(ref["effort"]).strip()
+        return (rid, ov)
+    return (None, None)
+
+
+def route_ref_id(ref):
+    rid, _ = parse_route_ref(ref)
+    return rid or ""
+
+
+def route_ref_matches(ref, rid):
+    return route_ref_id(ref) == rid
+
+
+def normalize_pool_ref(ref, *, pool=None, label="线路"):
+    rid, ov = parse_route_ref(ref)
+    if not rid:
         return None
+    if pool is not None and rid not in pool:
+        raise HTTPException(400, f"{label}引用的线路不存在：{rid}")
+    if not ov:
+        return rid
+    return {"route": rid, **ov}
+
+
+def resolve_route_ref(ref):
+    rid, ov = parse_route_ref(ref)
+    if rid:
+        card = route_pool().get(rid)
+        if not isinstance(card, dict):
+            return None
+        out = {**card, "_route_id": rid}
+        if ov:
+            if ov.get("model"):
+                out["model"] = ov["model"]
+                out.pop("light", None)
+                out.pop("strong", None)
+                out["_model_override"] = ov["model"]
+            if ov.get("light"):
+                out["light"] = ov["light"]
+                out["_model_override"] = ov["light"]
+            if ov.get("strong"):
+                out["strong"] = ov["strong"]
+                out.setdefault("_model_override", ov["strong"])
+            if ov.get("effort"):
+                out["effort"] = ov["effort"]
+        return out
     if isinstance(ref, dict) and ref:
         return dict(ref)
     return None
@@ -5510,11 +5574,8 @@ def _validate_slots_input(raw_slots):
             raise HTTPException(400, f"不认识的认知槽位：{slot_name}")
         if ref in (None, ""):
             continue
-        if isinstance(ref, str):
-            rid = ref.strip()
-            if rid not in pool:
-                raise HTTPException(400, f"槽位 {slot_name} 引用的线路不存在：{rid}")
-            out[slot_name] = rid
+        if route_ref_id(ref):
+            out[slot_name] = normalize_pool_ref(ref, pool=pool, label=f"槽位 {slot_name}")
         elif isinstance(ref, dict):
             prov = str(ref.get("provider", "api"))
             if prov not in PROVIDERS:
@@ -5530,9 +5591,9 @@ def member_admin(a):
     nick = set(a.get("nicknames", []))
     out["aliases"] = [x for x in a.get("aliases", []) if x not in nick]
     raw_fb = a.get("fallbacks") if isinstance(a.get("fallbacks"), list) else []
-    fb_strings = [x for x in raw_fb if isinstance(x, str)]
-    all_fb_strings = bool(raw_fb) and len(fb_strings) == len(raw_fb)
-    omit_extra = {"persona", "arrived", "welcome", "slots"} | ({"fallbacks"} if all_fb_strings else set())
+    fb_pool = [x for x in raw_fb if route_ref_id(x)]
+    all_fb_pool = bool(raw_fb) and len(fb_pool) == len(raw_fb)
+    omit_extra = {"persona", "arrived", "welcome", "slots"} | ({"fallbacks"} if all_fb_pool else set())
     out["extra"] = {k: v for k, v in a.items() if k not in MEMBER_FIELDS and k not in omit_extra
                     and not k.startswith("_")}
     eff_routes = effective_slot_routes(a, "chat")
@@ -5553,7 +5614,7 @@ def member_admin(a):
                ready=ready, health=chat_h, work_health=work_h,
                cooling_down=bool(chat_h.get("cooling_down")),
                cooldown_until=chat_h.get("cooldown_until"),
-               fallback_routes=fb_strings,
+               fallback_routes=fb_pool,
                capabilities=sorted(route_capabilities(resolve_slot_agent(a, "chat"))),
                slots=dict(a.get("slots") or {}),
                stickers=len(seen_stickers),
@@ -5638,14 +5699,19 @@ async def admin_member_save(request: Request):
         elif isinstance(raw_fbr, list):
             pool = route_pool()
             fb_routes_in = []
+            seen_fb = set()
             for item in raw_fbr[:4]:
-                rid = str(item or "").strip()
-                if not rid:
+                if item in (None, "", {}):
                     continue
-                if rid not in pool:
-                    raise HTTPException(400, f"备用线路不存在：{rid}")
-                if rid not in fb_routes_in:
-                    fb_routes_in.append(rid)
+                if isinstance(item, dict) and "route" in item and not str(item.get("route") or "").strip():
+                    continue
+                norm = normalize_pool_ref(item, pool=pool, label="备用线路")
+                if norm is None:
+                    raise HTTPException(400, "备用线路格式无效")
+                dedupe_key = json.dumps(norm, sort_keys=True, ensure_ascii=False)
+                if dedupe_key not in seen_fb:
+                    seen_fb.add(dedupe_key)
+                    fb_routes_in.append(norm)
         else:
             raise HTTPException(400, "fallback_routes 必须是线路 ID 列表")
     sleep = body.get("sleep") or [0, 7.5]
@@ -5692,7 +5758,7 @@ async def admin_member_save(request: Request):
             if "work_route" in known and "work_route" not in extra:
                 keep["work_route"] = known["work_route"]
             if fb_routes_in is not None:
-                inline_fbs = [x for x in (extra.get("fallbacks") if "fallbacks" in extra else known.get("fallbacks") or []) if isinstance(x, dict)]
+                inline_fbs = [x for x in (extra.get("fallbacks") if "fallbacks" in extra else known.get("fallbacks") or []) if isinstance(x, dict) and not route_ref_id(x)]
                 merged_fbs = [*fb_routes_in, *inline_fbs]
                 if merged_fbs:
                     keep["fallbacks"] = merged_fbs
@@ -5924,20 +5990,20 @@ async def admin_route_delete(rid: str, request: Request):
         slots = a.get("slots") or {}
         if isinstance(slots, dict):
             for sname, sref in slots.items():
-                if sref == rid:
+                if route_ref_matches(sref, rid):
                     refs.append(f"成员 {a['id']}.{sname}")
         fbs = a.get("fallbacks") or []
-        if isinstance(fbs, list) and any(x == rid for x in fbs):
+        if isinstance(fbs, list) and any(route_ref_matches(x, rid) for x in fbs):
             refs.append(f"成员 {a['id']}.fallbacks")
     for other_rid, rcard in pool.items():
         if other_rid != rid and isinstance(rcard, dict):
             rfbs = rcard.get("fallbacks") or []
-            if isinstance(rfbs, list) and any(x == rid for x in rfbs):
+            if isinstance(rfbs, list) and any(route_ref_matches(x, rid) for x in rfbs):
                 refs.append(f"线路 {other_rid}.fallbacks")
     sys_cfg = CFG.get("system_models") or {}
     if isinstance(sys_cfg, dict):
         for role, sref in sys_cfg.items():
-            if rid in _normalize_sys_refs(sref):
+            if any(route_ref_matches(x, rid) for x in _normalize_sys_refs(sref)):
                 refs.append(f"系统.{role}")
     if refs and not force:
         raise HTTPException(400, f"线路 {rid} 仍被引用（{'、'.join(refs)}），请先解除绑定或传 force=true")
@@ -5946,18 +6012,18 @@ async def admin_route_delete(rid: str, request: Request):
             for a in CFG["agents"]:
                 slots = a.get("slots")
                 if isinstance(slots, dict):
-                    for sname in [k for k, v in slots.items() if v == rid]:
+                    for sname in [k for k, v in slots.items() if route_ref_matches(v, rid)]:
                         slots.pop(sname, None)
                 fbs = a.get("fallbacks")
                 if isinstance(fbs, list):
-                    next_fbs = [x for x in fbs if x != rid]
+                    next_fbs = [x for x in fbs if not route_ref_matches(x, rid)]
                     if next_fbs:
                         a["fallbacks"] = next_fbs
                     else:
                         a.pop("fallbacks", None)
             for other_rid, rcard in pool.items():
                 if other_rid != rid and isinstance(rcard, dict) and isinstance(rcard.get("fallbacks"), list):
-                    next_rfbs = [x for x in rcard["fallbacks"] if x != rid]
+                    next_rfbs = [x for x in rcard["fallbacks"] if not route_ref_matches(x, rid)]
                     if next_rfbs:
                         rcard["fallbacks"] = next_rfbs
                     else:
@@ -5965,8 +6031,8 @@ async def admin_route_delete(rid: str, request: Request):
             if isinstance(sys_cfg, dict):
                 for role in list(sys_cfg):
                     cur_refs = _normalize_sys_refs(sys_cfg[role])
-                    if rid in cur_refs:
-                        rem = [x for x in cur_refs if x != rid]
+                    if any(route_ref_matches(x, rid) for x in cur_refs):
+                        rem = [x for x in cur_refs if not route_ref_matches(x, rid)]
                         if not rem:
                             sys_cfg.pop(role, None)
                         elif len(rem) == 1:
@@ -6022,7 +6088,7 @@ async def admin_system_models_save(request: Request):
             raise HTTPException(400, f"不认识的系统角色：{role}")
         refs = _normalize_sys_refs(val)
         for ref in refs:
-            if ref not in pool:
+            if route_ref_id(ref) not in pool:
                 raise HTTPException(400, f"系统角色 {role} 引用的线路不存在：{ref}")
         if not refs:
             sys_cfg.pop(role, None)

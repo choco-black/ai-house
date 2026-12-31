@@ -970,6 +970,7 @@ button.pawn:hover { background: var(--hover); }
 .slot-box { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: var(--elevated); }
 .slot-box label { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--ink-soft); }
 .slot-box select { padding: 6px 8px; font-size: 12.5px; }
+.slot-model { margin-top: 6px; padding: 5px 8px; font-size: 12px; font-family: var(--mono); }
 
 /* Adaptive phones strip (supports 10+ residents) */
 .phones { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; flex: none; }

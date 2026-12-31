@@ -59,6 +59,27 @@ export function renderConsole() {
   }[S.consoleTab]();
 }
 
+function parseSlotRef(ref) {
+  if (!ref) return { route: '', model: '', inline: false };
+  if (typeof ref === 'string') {
+    const idx = ref.indexOf('@');
+    if (idx > 0) return { route: ref.slice(0, idx).trim(), model: ref.slice(idx + 1).trim(), inline: false };
+    return { route: ref.trim(), model: '', inline: false };
+  }
+  if (typeof ref === 'object' && typeof ref.route === 'string' && ref.route.trim()) {
+    return { route: ref.route.trim(), model: modelsText(ref.model || ref.light || ''), inline: false };
+  }
+  if (typeof ref === 'object') return { route: '', model: '', inline: true };
+  return { route: '', model: '', inline: false };
+}
+
+function buildPoolRef(routeId, modelStr) {
+  const r = (routeId || '').trim();
+  if (!r) return null;
+  const m = (modelStr || '').trim();
+  return m ? { route: r, model: m } : r;
+}
+
 /* ----------------------------------------------------------- Routes & System Models */
 async function loadRoutes() {
   const data = await api('/api/admin/routes');
@@ -111,7 +132,7 @@ async function loadRoutes() {
       const hasTools = (r.capabilities || []).includes('tools');
       return `<div class="rcard">
         <div class="rcard-head"><div><b>${esc(r.name)}</b><small>${esc(r.id)} · ${esc(r.provider)}</small></div>${badge}</div>
-        <div class="rcard-meta">模型：<code>${esc(modelShow)}</code>${r.effort ? ` · effort: <code>${esc(String(r.effort))}</code>` : ''}${r.cooldown_s ? ` · 冷却: <code>${esc(String(r.cooldown_s))}s</code>` : ''}</div>
+        <div class="rcard-meta">模型：<code>${esc(modelShow)}</code>${r.effort ? ` · effort: <code>${esc(String(r.effort))}</code>` : ''}${r.session_header ? ` · session: <code>${esc(r.session_header)}</code>` : ''}${r.cooldown_s ? ` · 冷却: <code>${esc(String(r.cooldown_s))}s</code>` : ''}</div>
         <div class="rcard-caps">${caps}</div>
         <div class="rcard-acts">
           <button type="button" class="ghost" data-redit="${esc(r.id)}">编辑</button>
@@ -258,7 +279,7 @@ function routeDialog(r) {
         <div><label>失败冷却秒数 cooldown_s</label><input id="rfCooldown" type="number" min="10" max="43200" placeholder="留空按默认" value="${r.cooldown_s ?? ''}"></div>
       </div>
       <label>说明</label><input id="rfDesc" value="${esc(r.description || '')}">
-      <label>Session 请求头（可选，如 CommandCode-Session-Id / x-session-id）</label><input id="rfSessHdr" value="${esc(r.session_header || '')}" placeholder="如 CommandCode-Session-Id">
+      <label>Session 请求头（可选，如 x-opencode-session / CommandCode-Session-Id）</label><input id="rfSessHdr" value="${esc(r.session_header || '')}" placeholder="如 x-opencode-session / CommandCode-Session-Id">
       <label>自定义请求头 JSON（可选，支持 {session_id} / {agent} / {channel} / {day}）</label><textarea id="rfExtraHdrs" rows="3" spellcheck="false" style="font-family:var(--mono);font-size:12px" placeholder='{"X-Custom": "value"}'>${esc(r.extra_headers && Object.keys(r.extra_headers).length ? JSON.stringify(r.extra_headers, null, 2) : '')}</textarea>
     </details>
     <div class="btnrow">
@@ -272,7 +293,7 @@ function routeDialog(r) {
     gemini_api: 'Gemini API 使用官方接口模型名（如 gemini-3.5-flash-lite / gemini-3.8-flash），与 agy CLI 命名不同。',
     codex_cli: 'Codex CLI 填 OpenAI CLI 模型名（如 gpt-6-luna / gpt-6.1-terra / gpt-6.2-sol），走本机登录态无需 API Key。',
     grok_cli: 'Grok CLI 填 Grok 模型名（如 grok-4.5 / grok-4.7），走本机登录态无需 API Key。',
-    opencode_cli: 'OpenCode CLI 填 provider/model（留空走默认模型），走本机配置无需在此填 Key。',
+    opencode_cli: 'OpenCode CLI 需填 provider/model（如 opencode-go/deepseek-v4.1-flash / opencode-go/gpt-6-luna / opencode-go/claude-haiku-5-5），走本机登录态无需 API Key。',
     claude_cli: 'Claude Code CLI 填 Claude 模型名，走本机登录态无需 API Key。',
   };
   const sync = () => {
@@ -344,7 +365,11 @@ async function loadMembers() {
     ${mData.members
       .map(m => {
         const slotCount = Object.keys(m.slots || {}).length;
-        return `<button type="button" class="mcard" data-m="${m.id}">${face(m)}<b>${esc(m.name)}</b><small>${slotCount ? `已绑 ${slotCount} 个槽位` : esc(m.provider === 'mock' ? '随机台词' : modelsText(m.light) || '未选模型')}</small>${badge(m)}</button>`;
+        const chatOv = m.slots && m.slots.chat ? parseSlotRef(m.slots.chat).model : '';
+        const sub = slotCount
+          ? (chatOv ? `已绑 ${slotCount} 槽位 · ${chatOv}` : `已绑 ${slotCount} 个槽位`)
+          : (m.provider === 'mock' ? '随机台词' : modelsText(m.light) || '未选模型');
+        return `<button type="button" class="mcard" data-m="${m.id}">${face(m)}<b>${esc(m.name)}</b><small>${esc(sub)}</small>${badge(m)}</button>`;
       })
       .join('')}
   </div>`;
@@ -382,19 +407,20 @@ function memberDialog(m) {
 
   const slotInputs = Object.entries(SLOT_LABELS)
     .map(([key, [label, desc]]) => {
-      const cur = slots[key];
-      const isObj = cur && typeof cur === 'object';
-      const val = typeof cur === 'string' ? cur : '';
+      const ref = parseSlotRef(slots[key]);
       return `<div class="slot-box">
         <label>${esc(label)}</label>
-        <select data-slot="${key}" ${isObj ? 'disabled' : ''}>
-          <option value="">${isObj ? '（当前为内联对象，保持不变）' : '— 使用默认/回退 —'}</option>
-          ${routes.map(r => `<option value="${esc(r.id)}" ${r.id === val ? 'selected' : ''}>${esc(r.name)} (${esc(r.id)})</option>`).join('')}
+        <select data-slot="${key}" ${ref.inline ? 'disabled' : ''}>
+          <option value="">${ref.inline ? '（当前为内联对象，保持不变）' : '— 使用默认/回退 —'}</option>
+          ${routes.map(r => `<option value="${esc(r.id)}" ${r.id === ref.route ? 'selected' : ''}>${esc(r.name)} (${esc(r.id)})</option>`).join('')}
         </select>
+        <input data-slot-model="${key}" class="slot-model ${ref.route && !ref.inline ? '' : 'hidden'}" value="${esc(ref.model)}" placeholder="覆盖模型（留空用线路默认）">
         <div class="hint">${esc(desc)}</div>
       </div>`;
     })
     .join('');
+  const fb0 = parseSlotRef((m.fallback_routes || [])[0]);
+  const fb1 = parseSlotRef((m.fallback_routes || [])[1]);
 
   $('memberForm').innerHTML = `
     <div class="fhead"><div id="mfAv" title="点一下换头像">${isNew ? `<div class="av" style="background-color:${esc(m.color)}">${esc(m.emoji)}</div>` : face(m)}</div>
@@ -412,13 +438,13 @@ function memberDialog(m) {
     <label>感兴趣的话题（逗号隔开）</label><input id="mfInterests" value="${esc((m.interests || []).join('，'))}">
 
     <div class="fsec">🧠 认知槽位绑定（优先于下方默认线路）</div>
-    <div class="hint" style="margin-bottom:8px">可将快 API 绑到 <code>chat</code>，把 CLI 绑到 <code>work</code>，实现“一脑多路”。</div>
+    <div class="hint" style="margin-bottom:8px">可选共享线路并在下方填「覆盖模型」（留空沿用线路默认）；未单独绑定的槽位自动继承 <code>chat</code> 槽位。</div>
     <div class="slot-grid">${slotInputs}</div>
 
     <div class="fsec">备用回退线路（按顺序尝试）</div>
     <div class="frow">
-      <div><label>第 1 顺位备用</label><select id="mfFb1"><option value="">— 无备用 —</option>${routes.map(r => `<option value="${esc(r.id)}" ${r.id === ((m.fallback_routes || [])[0] || '') ? 'selected' : ''}>${esc(r.name)} (${esc(r.id)})</option>`).join('')}</select></div>
-      <div><label>第 2 顺位备用</label><select id="mfFb2"><option value="">— 无备用 —</option>${routes.map(r => `<option value="${esc(r.id)}" ${r.id === ((m.fallback_routes || [])[1] || '') ? 'selected' : ''}>${esc(r.name)} (${esc(r.id)})</option>`).join('')}</select></div>
+      <div><label>第 1 顺位备用</label><select id="mfFb1"><option value="">— 无备用 —</option>${routes.map(r => `<option value="${esc(r.id)}" ${r.id === fb0.route ? 'selected' : ''}>${esc(r.name)} (${esc(r.id)})</option>`).join('')}</select><input id="mfFb1Model" class="slot-model ${fb0.route ? '' : 'hidden'}" value="${esc(fb0.model)}" placeholder="覆盖模型（留空用线路默认）"></div>
+      <div><label>第 2 顺位备用</label><select id="mfFb2"><option value="">— 无备用 —</option>${routes.map(r => `<option value="${esc(r.id)}" ${r.id === fb1.route ? 'selected' : ''}>${esc(r.name)} (${esc(r.id)})</option>`).join('')}</select><input id="mfFb2Model" class="slot-model ${fb1.route ? '' : 'hidden'}" value="${esc(fb1.model)}" placeholder="覆盖模型（留空用线路默认）"></div>
     </div>
     <div class="hint" style="margin-bottom:8px">主线路报错或限额冷却时自动顺位切换；建议只绑同模型家族线路，避免人设串味。</div>
     ${!isNew && m.cooling_down ? `<div class="hint" style="margin-bottom:8px;color:#f59e0b">⏳ 当前主线路冷却中：${esc((m.health && m.health.reason) || '')} <button type="button" class="ghost" id="mfClearCool" style="padding:2px 8px;font-size:12px;margin-left:6px">解除当前冷却</button></div>` : ''}
@@ -473,6 +499,17 @@ function memberDialog(m) {
   };
   sync();
   $('mfProvider').onchange = sync;
+  $('memberForm').querySelectorAll('[data-slot]').forEach(sel => {
+    sel.onchange = () => {
+      const inp = $('memberForm').querySelector(`[data-slot-model="${sel.dataset.slot}"]`);
+      if (inp) inp.classList.toggle('hidden', !sel.value);
+    };
+  });
+  [['mfFb1', 'mfFb1Model'], ['mfFb2', 'mfFb2Model']].forEach(([sid, mid]) => {
+    const sel = $(sid);
+    const inp = $(mid);
+    if (sel && inp) sel.onchange = () => inp.classList.toggle('hidden', !sel.value);
+  });
   $('mfPreset').onchange = () => {
     const p = adm.presets.find(x => x.id === $('mfPreset').value);
     if (!p) return;
@@ -498,8 +535,23 @@ function memberDialog(m) {
     const nextSlots = {};
     $('memberForm').querySelectorAll('[data-slot]').forEach(sel => {
       const k = sel.dataset.slot;
+      const inp = $('memberForm').querySelector(`[data-slot-model="${k}"]`);
       if (sel.disabled && slots[k] && typeof slots[k] === 'object') nextSlots[k] = slots[k];
-      else if (sel.value) nextSlots[k] = sel.value;
+      else {
+        const v = buildPoolRef(sel.value, inp ? inp.value : '');
+        if (v) nextSlots[k] = v;
+      }
+    });
+    const rawFbs = [
+      buildPoolRef($('mfFb1').value, $('mfFb1Model') ? $('mfFb1Model').value : ''),
+      buildPoolRef($('mfFb2').value, $('mfFb2Model') ? $('mfFb2Model').value : ''),
+    ].filter(Boolean);
+    const seenFb = new Set();
+    const fallbackRoutes = rawFbs.filter(x => {
+      const k = JSON.stringify(x);
+      if (seenFb.has(k)) return false;
+      seenFb.add(k);
+      return true;
     });
     return {
       id: $('mfId').value.trim(), new: isNew, name: $('mfName').value, emoji: $('mfEmoji').value,
@@ -512,7 +564,7 @@ function memberDialog(m) {
       habits: { working: $('mfHw').value, gaming: $('mfHg').value, relaxing: $('mfHr').value, exercising: $('mfHe').value },
       extra: $('mfExtra').value,
       slots: nextSlots,
-      fallback_routes: [...new Set([$('mfFb1').value, $('mfFb2').value].filter(Boolean))],
+      fallback_routes: fallbackRoutes,
     };
   };
   const save = async () => {
