@@ -89,7 +89,7 @@ class Members(unittest.TestCase):
         self.assertEqual(s.resolve_agent("桃子"), "momo")
         self.assertIn("room:momo", s.ROOM_NAME)
         self.assertIn("momo", s.house)
-        self.assertIn("你是 Momo", (self.home / "personas" / "momo.md").read_text(encoding="utf-8"))
+        self.assertIn("你是 Momo", (s.DATA_DIR / "personas" / "momo.md").read_text(encoding="utf-8"))
         self.assertIn("momo", json.loads(s.db.execute("SELECT members FROM groups WHERE has_user=0").fetchone()["members"]))
         self.assertIn("Momo", s.world_prompt())
         self.assertIn("momo", [a["id"] for a in self.owner.get("/api/state").json()["agents"]])

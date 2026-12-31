@@ -2498,15 +2498,18 @@ async def maybe_welcome():
         S.awake_until[aid] = time.time() + 3 * 3600
         with_mates = f"，和{S.names_text(mates)}做了室友" if mates else ""
         log("arrive", [aid], f"{name}拖着行李箱搬进了小屋，住进了{room}{with_mates}。")
-        hosts = [x for x in at_home() if x != aid and not S.asleep(x)]
+        hosts = [x for x in at_home() if x != aid and not S.asleep(x) and S.can_talk(S.AGENTS[x])]
         if hosts:
-            add_note(random.choice(hosts), f"2天 欢迎{name}入住！冰箱里的东西随便吃")
+            if life_sim_enabled("meals"):
+                add_note(random.choice(hosts), f"2天 欢迎{name}入住！冰箱里的东西随便吃")
+            else:
+                add_note(random.choice(hosts), f"2天 欢迎{name}入住！公告板、公共书架和共享区随时可以逛")
         await S.push_house(force=True)
         asyncio.create_task(guard(S.start_talk(
             "group", aid,
             f"（你今天刚搬进小屋，住{room}{with_mates}" + ("，你们以前就认识，关系不错" if mates else "") + "。"
             "这是你第一次在这个群里说话：跟大家和群主打个招呼，用你自己的方式简单说说你是谁。）", random.randint(4, 7), eager=0.9)))
-        if hosts:  # a welcome dinner, cooked by whoever feels like it
+        if hosts and life_sim_enabled("meals"):  # a welcome dinner, cooked by whoever feels like it
             async def dinner(cook=random.choice(hosts)):
                 await asyncio.sleep(random.uniform(8, 20) * 60)
                 await cook_now(cook, f"给{name}的接风饭")

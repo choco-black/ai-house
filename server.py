@@ -1096,11 +1096,12 @@ def persona_of(agent):
         active = habitat.read_persona(aid, DATA_DIR)
         if active:
             return active
-    f = ROOT / "personas" / (aid + ".md")
-    if f.is_file():
-        text = f.read_text(encoding="utf-8", errors="replace").strip()
-        if text:
-            return text
+    for base in _unique_dirs(DATA_DIR / "personas", ROOT / "personas"):
+        f = base / (aid + ".md")
+        if f.is_file():
+            text = f.read_text(encoding="utf-8", errors="replace").strip()
+            if text:
+                return text
     if CFG.get("habitat", {}).get("enabled", True) is not False:
         origin = habitat.resident_dir(aid, DATA_DIR) / "origin.md"
         if origin.is_file():
@@ -3721,9 +3722,19 @@ last_event = time.time()
 
 
 def ensure_ai_group():
-    if not db.execute("SELECT 1 FROM groups WHERE has_user=0").fetchone():
+    row = db.execute("SELECT id, members FROM groups WHERE has_user=0 ORDER BY id LIMIT 1").fetchone()
+    if not row:
         db.execute("INSERT INTO groups(name,intro,members,has_user,created) VALUES(?,?,?,0,?)",
                    ("还没起名的群", "", json.dumps(list(AGENTS)), time.time()))
+        db.commit()
+        return
+    try:
+        cur = json.loads(row["members"] or "[]")
+    except ValueError:
+        cur = []
+    missing = [aid for aid in AGENTS if aid not in cur]
+    if missing:
+        db.execute("UPDATE groups SET members=? WHERE id=?", (json.dumps(cur + missing), row["id"]))
         db.commit()
 
 
@@ -3819,6 +3830,7 @@ def reload_members():
         db.commit()
     _mem_cache.clear()
     refresh_house()
+    ensure_ai_group()
     ensure_habitat_all()
     return newcomers
 
@@ -5743,8 +5755,9 @@ async def admin_member_save(request: Request):
     async with config_lock:
         if api_key:
             set_env_key(key_env, api_key)
-        (ROOT / "personas").mkdir(exist_ok=True)
-        (ROOT / "personas" / f"{aid}.md").write_text(persona + "\n", encoding="utf-8")
+        persona_dir = (DATA_DIR if DATA_DIR != ROOT else ROOT) / "personas"
+        persona_dir.mkdir(parents=True, exist_ok=True)
+        (persona_dir / f"{aid}.md").write_text(persona + "\n", encoding="utf-8")
         if CFG.get("habitat", {}).get("enabled", True) is not False:
             habitat.ensure_resident(aid, member, DATA_DIR, ROOT)
             habitat.sync_persona(aid, persona, DATA_DIR)
@@ -5799,7 +5812,7 @@ async def admin_member_remove(aid: str, request: Request):
             if aid in group:
                 group.remove(aid)
         attic = DATA_DIR / "removed" / f"{aid}-{int(time.time())}"
-        sources = [ROOT / "personas" / f"{aid}.md"]
+        sources = [d / (aid + ".md") for d in _unique_dirs(DATA_DIR / "personas", ROOT / "personas")]
         sources += [d / aid for d in sticker_dirs()]
         sources += [d / (aid + ext) for d in avatar_dirs() for ext in IMAGE_TYPES.values()]
         for src in sources:
