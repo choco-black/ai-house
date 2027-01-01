@@ -496,6 +496,49 @@ class TestDiscoveryChannels(unittest.TestCase):
             out2 = asyncio.run(self.srv.speak(self.srv.AGENTS["alpha"], "group", "light", "查书"))
             self.assertIn("卷一和卷二", out2)
 
+    def test_wikisource_default_subpages_covers_20_short_chapters(self):
+        h = self.srv.habitat
+        titles = [f"論語/第{i}篇" for i in range(1, 21)]
+
+        async def handler(method, url, params=None, json_body=None):
+            p = params or {}
+            if p.get("list") == "search":
+                return FakeResponse(json_data={"query": {"search": [{"title": "論語", "snippet": "总目"}]}})
+            if p.get("prop") == "links":
+                return FakeResponse(json_data={"query": {"pages": {"1": {
+                    "title": "論語",
+                    "links": [{"title": t} for t in titles],
+                }}}})
+            title = p.get("titles", "")
+            if title == "論語":
+                return FakeResponse(json_data={"query": {"pages": {"1": {
+                    "title": "論語",
+                    "fullurl": "https://zh.wikisource.org/wiki/論語",
+                    "extract": "目錄",
+                }}}})
+            if title in titles:
+                return FakeResponse(json_data={"query": {"pages": {"2": {
+                    "title": title,
+                    "fullurl": f"https://zh.wikisource.org/wiki/{title}",
+                    "extract": f"{title}正文内容。" * 15,
+                }}}})
+            return FakeResponse(404)
+
+        fc = FakeClient(handler)
+        # Default config (no shelve_max_subpages set) should expand all 20 short chapters
+        res_full = asyncio.run(h.shelve_public_book("alpha", "論語", self.srv.DATA_DIR, {"shelve_daily_limit": 5}, day="2027-01-01", client=fc))
+        self.assertTrue(res_full["ok"])
+        self.assertEqual(len(res_full["shelved"]["chapters_included"]), 20)
+        self.assertEqual(res_full["shelved"]["chapters_total"], 20)
+        self.assertFalse(res_full["shelved"]["truncated"])
+
+        # Explicit lower cap still truncates cleanly
+        res_cap = asyncio.run(h.shelve_public_book("alpha", "論語", self.srv.DATA_DIR, {"shelve_daily_limit": 5, "shelve_max_subpages": 3}, day="2027-01-01", client=fc))
+        self.assertTrue(res_cap["ok"])
+        self.assertEqual(len(res_cap["shelved"]["chapters_included"]), 3)
+        self.assertEqual(res_cap["shelved"]["chapters_total"], 20)
+        self.assertTrue(res_cap["shelved"]["truncated"])
+
 
 if __name__ == "__main__":
     unittest.main()

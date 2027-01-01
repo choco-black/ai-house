@@ -2803,7 +2803,7 @@ async def shelve_wikisource_book(
                 "error": f"今天搬书上架次数已达上限（{shelve_limit}本）",
             }
     max_chars = int(c.get("shelve_max_chars", 60000) or 60000)
-    max_subpages = max(1, int(c.get("shelve_max_subpages", 12) or 12))
+    max_subpages = max(1, int(c.get("shelve_max_subpages", 30) or 30))
     langs = ["zh", "en"] if _has_cjk(clean_q) else ["en", "zh"]
 
     async def _run(cli) -> dict:
