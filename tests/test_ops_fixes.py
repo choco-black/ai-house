@@ -77,6 +77,55 @@ class TestOpsFixes(unittest.TestCase):
         only_noise = [{"title": "某地人民法院民事判决书"}]
         self.assertEqual(habitat._filter_wikisource_hits(only_noise, "测试", "zh"), only_noise)
 
+    def test_gen_api_degrades_to_text_when_image_rejected(self):
+        sent_bodies = []
+
+        class FakeResp:
+            def __init__(self, status_code, text="", json_data=None):
+                self.status_code = status_code
+                self.text = text
+                self._json = json_data or {}
+
+            def json(self):
+                return self._json
+
+        class FakeAsyncClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, headers=None, json=None):
+                sent_bodies.append(dict(messages=[dict(m) for m in json["messages"]]))
+                if len(sent_bodies) == 1:
+                    return FakeResp(400, '{"error":{"message":"Invalid request parameters"}}')
+                return FakeResp(200, json_data={
+                    "choices": [{"message": {"content": "收到文字啦"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 20, "completion_tokens": 5},
+                })
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pic = Path(tmp) / "tiny.png"
+            pic.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+            tok = server.CURRENT_IMAGE.set(pic)
+            try:
+                route = {"base_url": "https://example.invalid/v1", "key_env": "", "vision": True, "max_tokens": 128}
+                with mock.patch.object(server.httpx, "AsyncClient", FakeAsyncClient):
+                    out = asyncio.run(server.gen_api(route, "mimo-v2.6-flash", "看看这张图", "light", "chat"))
+            finally:
+                server.CURRENT_IMAGE.reset(tok)
+
+        self.assertEqual(out, "收到文字啦")
+        self.assertEqual(len(sent_bodies), 2)
+        self.assertIsInstance(sent_bodies[0]["messages"][0]["content"], list)
+        self.assertIsInstance(sent_bodies[1]["messages"][0]["content"], str)
+        self.assertIn("暂不支持直接识图", sent_bodies[1]["messages"][0]["content"])
+        self.assertNotIn("image_url", json.dumps(sent_bodies[1], ensure_ascii=False))
+
 
 if __name__ == "__main__":
     unittest.main()

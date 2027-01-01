@@ -1401,6 +1401,13 @@ async def gen_api(route, model, prompt, tier, topic):
             eff_max_tokens = min(8192, max(int(route.get("max_tokens", 6000) or 6000), 4096))
             body[tok_key] = eff_max_tokens
             r = await client.post(url, headers=headers, json=body)
+        if r.status_code in (400, 422) and pic and isinstance(body["messages"][0].get("content"), list):
+            # Text-only model behind a shared route rejected image_url: degrade cleanly to text-only
+            body["messages"][0]["content"] = (
+                prompt
+                + "\n\n（注意：当前模型暂不支持直接识图，未附带原图，请仅根据文字描述和上下文回应，不要假装看到了图片细节。）"
+            )
+            r = await client.post(url, headers=headers, json=body)
         if r.status_code >= 400:
             if route.get("token_quota") and (
                 r.status_code == 402 or "AllocationQuota.FreeTierOnly" in r.text
