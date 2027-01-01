@@ -1358,8 +1358,9 @@ async def gen_api(route, model, prompt, tier, topic):
     content = [{"type": "text", "text": prompt},
                {"type": "image_url", "image_url": {"url": f"data:{pic_mime(pic)};base64," + image_b64(pic)}}] if pic else prompt
     # some newer OpenAI models only take max_completion_tokens: set "max_tokens_param" on that route
+    eff_max_tokens = max(int(route.get("max_tokens", 2000) or 2000), int(route.get("_min_max_tokens") or 0))
     body = {"model": model, "messages": [{"role": "user", "content": content}],
-            route.get("max_tokens_param", "max_tokens"): route.get("max_tokens", 2000), "stream": False}
+            route.get("max_tokens_param", "max_tokens"): eff_max_tokens, "stream": False}
     if route.get("temperature") is not None:
         body["temperature"] = route["temperature"]
     if tier in route.get("enable_thinking", {}):
@@ -1401,7 +1402,9 @@ async def gen_api(route, model, prompt, tier, topic):
                 r.raise_for_status()
             raise RuntimeError(f"HTTP {r.status_code} {r.text[:160]}")
         data = r.json()
-        content = data["choices"][0]["message"].get("content") or ""
+        choice0 = data["choices"][0]
+        content = choice0["message"].get("content") or ""
+        finish_reason = str(choice0.get("finish_reason") or "").lower()
         u = data.get("usage") or {}
         if u.get("prompt_tokens") is not None:
             route["_usage"] = {"tin": u.get("prompt_tokens", 0), "tout": u.get("completion_tokens", 0)}
@@ -1416,6 +1419,8 @@ async def gen_api(route, model, prompt, tier, topic):
                 route["_usage"]["cost"] = u["cost"]
     if isinstance(content, list):  # some endpoints return chunks: keep the text ones
         content = "".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
+    if not str(content or "").strip() and finish_reason == "length":
+        raise RuntimeError(f"输出达到 max_tokens({eff_max_tokens}) 上限（推理耗尽未产出正文）")
     return content
 
 
@@ -2646,6 +2651,10 @@ async def generate(agent, prompt, tier, topic, web=False, turn=None):
         route = _resolve_override_route(agent, override)
         if route is None:
             continue
+        if agent.get("_min_max_tokens"):
+            min_tok = int(agent["_min_max_tokens"])
+            route["_min_max_tokens"] = max(int(route.get("_min_max_tokens") or 0), min_tok)
+            route["max_tokens"] = max(int(route.get("max_tokens") or 0), min_tok)
         route["_web"] = web
         if web and not can_web(route):
             continue
@@ -3697,7 +3706,28 @@ async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, tri
     plan_agent = dict(resolve_slot_agent(agent, "think"))
     plan_agent.pop("_mode", None)
     plan_agent.pop("_workdir", None)
-    plan_agent["max_tokens"] = max(int(plan_agent.get("max_tokens") or 0), 6000)
+    plan_agent["_min_max_tokens"] = 16384
+    plan_agent["max_tokens"] = max(int(plan_agent.get("max_tokens") or 0), 16384)
+    # Workshop planning outputs pure JSON (never runs local tools): prefer fast API chat slot as fallback
+    # before slower CLI fallbacks, and skip opencode_cli fallbacks (without --auto they block waiting on tool approval).
+    ws_fbs = []
+    chat_ref = (agent.get("slots") or {}).get("chat")
+    chat_resolved = resolve_route_ref(chat_ref) if chat_ref else None
+    prim_key = (plan_agent.get("provider"), plan_agent.get("strong") or plan_agent.get("model") or plan_agent.get("light"))
+    if chat_resolved and chat_resolved.get("provider") in ("api", "anthropic_api", "gemini_api"):
+        chat_key = (chat_resolved.get("provider"), chat_resolved.get("strong") or chat_resolved.get("model") or chat_resolved.get("light"))
+        if chat_key != prim_key:
+            ws_fbs.append(chat_ref)
+    for fb in list(plan_agent.get("fallbacks") or []) + list(agent.get("fallbacks") or []):
+        if fb in ws_fbs:
+            continue
+        r_fb = resolve_route_ref(fb)
+        if r_fb and r_fb.get("provider") == "opencode_cli" and plan_agent.get("provider") != "opencode_cli":
+            continue
+        if r_fb and r_fb.get("provider") == "opencode_cli" and ws_fbs:
+            continue
+        ws_fbs.append(fb)
+    plan_agent["fallbacks"] = ws_fbs
 
     await emit_work_status(aid, "QUEUED", task_txt)
     async with AsyncExitStack() as stack:
@@ -3768,7 +3798,8 @@ async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, tri
                     + '  "done": true,\n'
                     + '  "summary": "用中文简短总结完成了什么（done=true 时必填）"\n'
                     + '}\n'
-                    + "约束：尽量 1~2 步内完成创建、运行和自检；生成的图片保存为 .png，网页保存为 .html 并填好 preview；不要使用 sudo。"
+                    + "约束：尽量 1~2 步内完成创建、运行和自检；生成的图片保存为 .png，网页保存为 .html 并填好 preview；不要使用 sudo。\n"
+                    + "【重要】严禁调用本地文件/终端工具，只输出纯 JSON 规划文本（所有 writes 与 commands 会由系统转发到远程 Instabox 执行）；代码力求精简实用（单文件建议 120~200 行以内），避免冗长推理。"
                 )
                 try:
                     raw = await generate(plan_agent, prompt, "strong", task_txt)
@@ -3938,6 +3969,7 @@ async def write_diary(aid, day):
         try:
             slots = agent.get("slots") if isinstance(agent.get("slots"), dict) else {}
             diary_agent = dict(resolve_slot_agent(agent, "diary"))
+            diary_agent["_min_max_tokens"] = max(int(diary_agent.get("_min_max_tokens") or 0), 4096)
             if int(diary_agent.get("max_tokens") or 2000) < 4096:
                 diary_agent["max_tokens"] = 4096
             diary_tier = "strong" if slots.get("diary") and "reasoning" in route_capabilities(diary_agent) else "light"

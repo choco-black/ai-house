@@ -294,6 +294,121 @@ class TestWorkshop(unittest.TestCase):
         self.assertEqual(sj["remote_worker_workshop_timeout"], 120)
         self.assertEqual(sj["remote_worker_desktop_url"], "https://desktop.example.com")
 
+    def test_generate_propagates_min_max_tokens_and_gen_api_length_error(self):
+        # Pooled route max_tokens=6000 must NOT overwrite agent _min_max_tokens=16384
+        self.srv.CFG["routes"] = {
+            "pool_api": {
+                "name": "Pool API",
+                "provider": "api",
+                "base_url": "https://api.example.com/v1",
+                "model": "reasoner",
+                "max_tokens": 6000,
+            }
+        }
+        seen_max = []
+
+        async def fake_gen_api(route, model, prompt, tier, topic):
+            seen_max.append(route.get("max_tokens"))
+            return "ok"
+
+        ag = {
+            "id": "alpha",
+            "name": "Alpha",
+            "provider": "api",
+            "preferred_routes": [{"route": "pool_api", "model": "reasoner"}],
+            "fallbacks": [],
+            "_min_max_tokens": 16384,
+            "max_tokens": 16384,
+        }
+        with patch.dict(self.srv.PROVIDERS, {"api": fake_gen_api}):
+            out = asyncio.run(self.srv.generate(ag, "hi", "strong", "t"))
+        self.assertEqual(out, "ok")
+        self.assertEqual(seen_max, [16384])
+
+        # gen_api raises clear error on finish_reason=length with empty content
+        class FakeResp:
+            status_code = 200
+            text = ""
+
+            def json(self):
+                return {
+                    "choices": [{"finish_reason": "length", "message": {"content": ""}}],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 16384},
+                }
+
+        class FakeClient:
+            def __init__(self, *a, **kw):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def post(self, *a, **kw):
+                return FakeResp()
+
+        with patch.object(self.srv.httpx, "AsyncClient", FakeClient):
+            with self.assertRaises(RuntimeError) as ctx:
+                asyncio.run(self.srv.gen_api(
+                    {"provider": "api", "base_url": "https://api.example.com/v1", "max_tokens": 6000, "_min_max_tokens": 16384},
+                    "reasoner",
+                    "hi",
+                    "strong",
+                    "t",
+                ))
+        self.assertIn("16384", str(ctx.exception))
+
+    def test_run_workshop_task_prefers_chat_api_and_skips_opencode_cli_fallback(self):
+        self.srv.CFG["routes"] = {
+            "pool_api": {
+                "name": "Pool API",
+                "provider": "api",
+                "base_url": "https://api.example.com/v1",
+                "model": "fast-model",
+                "max_tokens": 6000,
+            },
+            "pool_cli": {
+                "name": "Pool CLI",
+                "provider": "opencode_cli",
+                "model": "opencode-go/fast-model",
+            },
+        }
+        self.srv.AGENTS["alpha"]["slots"] = {
+            "chat": {"route": "pool_api", "model": "fast-model"},
+            "think": {"route": "pool_api", "model": "think-model"},
+        }
+        self.srv.AGENTS["alpha"]["fallbacks"] = [
+            {"route": "pool_cli", "model": "opencode-go/fast-model"}
+        ]
+        captured = {}
+
+        async def fake_gen(plan_agent, prompt, tier, topic):
+            captured["min_max_tokens"] = plan_agent.get("_min_max_tokens")
+            captured["fallbacks"] = list(plan_agent.get("fallbacks") or [])
+            captured["prompt"] = prompt
+            return json.dumps({
+                "thought": "done",
+                "writes": [],
+                "commands": [],
+                "preview": "",
+                "publish": [],
+                "project_name": "",
+                "done": True,
+                "summary": "已检查完毕",
+            }, ensure_ascii=False)
+
+        fake_list = AsyncMock(return_value={"ok": True, "workspace": "/data/workspace/ai-house/alpha", "files": []})
+        with patch.object(self.srv.habitat, "list_remote_workshop", fake_list), \
+             patch.object(self.srv, "generate", side_effect=fake_gen):
+            res, _ = asyncio.run(self.srv.run_workshop_task("alpha", "做个音效板", publish=False, trigger="admin", hold_lock=True))
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(captured["min_max_tokens"], 16384)
+        self.assertEqual(captured["fallbacks"], [{"route": "pool_api", "model": "fast-model"}])
+        self.assertIn("严禁调用本地文件/终端工具", captured["prompt"])
+
 
 if __name__ == "__main__":
     unittest.main()
