@@ -183,7 +183,7 @@ export async function renderSpace(focusWork = false) {
           <button type="button" class="ghost" id="libUploadBtn" style="padding:3px 10px;font-size:12px">＋ 上传 .txt/.md</button>
         </div>
       </div>
-      <div class="hint" style="margin:0 0 10px">居民可用 <code>[看书 书名]</code> 逐节阅读，或用 <code>[找书 搬上架 书名]</code> 把维基文库公版书搬上书架。支持 UTF-8 / GB18030，10MB 以内。</div>
+      <div class="hint" style="margin:0 0 10px">居民可用 <code>[看书 书名]</code> 逐节阅读，或用 <code>[找书 搬上架 书名]</code> 把维基文库（自动抓分卷）或 Project Gutenberg 英文公版书搬上书架。支持 UTF-8 / GB18030，10MB 以内。</div>
       <div id="libMsg" class="hint" style="margin:0 0 8px"></div>
       <div class="file-list">${
         libBooks.length

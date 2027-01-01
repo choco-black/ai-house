@@ -337,6 +337,165 @@ class TestDiscoveryChannels(unittest.TestCase):
             self.assertIn("<untrusted_video_link", extra)
             self.assertIn("测试视频", extra)
 
+    def test_wikisource_toc_auto_expand_and_chapter_order(self):
+        h = self.srv.habitat
+
+        async def handler(method, url, params=None, json_body=None):
+            p = params or {}
+            if p.get("list") == "search":
+                # Put peripheral preface first to verify ranking prefers root work page
+                return FakeResponse(json_data={"query": {"search": [
+                    {"title": "書林清話序", "snippet": "序言"},
+                    {"title": "書林清話/5", "snippet": "第五卷"},
+                    {"title": "書林清話", "snippet": "总目"},
+                ]}})
+            if p.get("prop") == "links":
+                return FakeResponse(json_data={"query": {"pages": {"1": {"title": "書林清話", "links": [
+                    {"title": "書林清話/10"},
+                    {"title": "書林清話/2"},
+                    {"title": "書林清話/1"},
+                    {"title": "書林清話/敘"},
+                    {"title": "書林清話/目錄"},
+                    {"title": "書林清話/跋"},
+                ]}}}})
+            title = p.get("titles", "")
+            if title == "書林清話":
+                return FakeResponse(json_data={"query": {"pages": {"1": {
+                    "title": "書林清話",
+                    "fullurl": "https://zh.wikisource.org/wiki/書林清話",
+                    "extract": "卷一 卷二 卷十",  # intentionally < 120 chars
+                }}}})
+            body_map = {
+                "書林清話/敘": "敘文内容。" * 20,
+                "書林清話/1": "第一卷正文。" * 25,
+                "書林清話/2": "第二卷正文。" * 25,
+                "書林清話/10": "第十卷正文。" * 25,
+                "書林清話/跋": "跋文收尾。" * 20,
+            }
+            if title in body_map:
+                return FakeResponse(json_data={"query": {"pages": {"2": {
+                    "title": title,
+                    "fullurl": f"https://zh.wikisource.org/wiki/{title}",
+                    "extract": body_map[title],
+                }}}})
+            return FakeResponse(404)
+
+        res = asyncio.run(h.shelve_public_book("alpha", "书林清话", self.srv.DATA_DIR, {"shelve_daily_limit": 5}, day="2027-01-01", client=FakeClient(handler)))
+        self.assertTrue(res["ok"])
+        sh = res["shelved"]
+        self.assertEqual(sh["title"], "書林清話")
+        self.assertEqual(sh["chapters_included"], ["敘", "1", "2", "10", "跋"])
+        self.assertEqual(sh["chapters_total"], 5)
+        saved_text = (self.srv.DATA_DIR / "commons" / "library" / sh["file"]).read_text(encoding="utf-8")
+        self.assertLess(saved_text.index("第一卷正文"), saved_text.index("第二卷正文"))
+        self.assertLess(saved_text.index("第二卷正文"), saved_text.index("第十卷正文"))
+        self.assertLess(saved_text.index("第十卷正文"), saved_text.index("跋文收尾"))
+
+    def test_wikisource_direct_subpage_shelve(self):
+        h = self.srv.habitat
+
+        async def handler(method, url, params=None, json_body=None):
+            p = params or {}
+            title = p.get("titles", "")
+            if title == "賓退錄/卷一":
+                return FakeResponse(json_data={"query": {"pages": {"-1": {"missing": "", "title": title}}}})
+            if title == "賓退錄":
+                return FakeResponse(json_data={"query": {"pages": {"1": {
+                    "title": "賓退錄",
+                    "fullurl": "https://zh.wikisource.org/wiki/賓退錄",
+                    "links": [{"title": "賓退錄/卷01"}, {"title": "賓退錄/卷02"}],
+                    "extract": "自序内容",
+                }}}})
+            if title == "賓退錄/卷01":
+                return FakeResponse(json_data={"query": {"pages": {"2": {
+                    "title": "賓退錄/卷01",
+                    "fullurl": "https://zh.wikisource.org/wiki/賓退錄/卷01",
+                    "extract": "王建以宮詞著名。" * 30,
+                }}}})
+            return FakeResponse(404)
+
+        res = asyncio.run(h.shelve_public_book("alpha", "賓退錄/卷一", self.srv.DATA_DIR, {"shelve_daily_limit": 5}, day="2027-01-01", client=FakeClient(handler)))
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["shelved"]["file"], "賓退錄_卷01.txt")
+        self.assertEqual(res["shelved"]["chapters_included"], [])
+
+    def test_gutenberg_provider_and_shelve(self):
+        h = self.srv.habitat
+        opds_xml = """<?xml version="1.0" encoding="utf-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <entry>
+            <id>https://www.gutenberg.org/ebooks/subjects/search.opds/?query=alice</id>
+            <title>Subjects</title>
+            <content>2 subject headings match your search.</content>
+          </entry>
+          <entry>
+            <id>https://www.gutenberg.org/ebooks/11.opds</id>
+            <title>Alice's Adventures in Wonderland</title>
+            <content>Lewis Carroll</content>
+          </entry>
+        </feed>""".encode("utf-8")
+        book_txt = (
+            "The Project Gutenberg eBook of Alice\n"
+            "*** START OF THE PROJECT GUTENBERG EBOOK ALICE ***\n"
+            + ("Alice was beginning to get very tired of sitting by her sister on the bank. " * 10)
+            + "\n*** END OF THE PROJECT GUTENBERG EBOOK ALICE ***\n"
+            "Footer license text."
+        )
+
+        async def handler(method, url, params=None, json_body=None):
+            if "search.opds" in url:
+                return FakeResponse(content=opds_xml)
+            if "/pg11.txt" in url:
+                return FakeResponse(text=book_txt)
+            return FakeResponse(404)
+
+        fc = FakeClient(handler)
+        # Skip pure Chinese query
+        self.assertEqual(asyncio.run(h._prov_gutenberg(fc, "红楼梦", {})), [])
+        # Parse English query and ignore Subjects nav entry
+        items = asyncio.run(h._prov_gutenberg(fc, "Alice Wonderland", {}))
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["title"], "Alice's Adventures in Wonderland")
+        self.assertEqual(items[0]["extra"]["gutenberg_id"], "11")
+
+        # Shelve via english title (routes to Gutenberg)
+        s1 = asyncio.run(h.shelve_public_book("alpha", "Alice Wonderland", self.srv.DATA_DIR, {"shelve_daily_limit": 5}, day="2027-01-01", client=fc))
+        self.assertTrue(s1["ok"])
+        self.assertEqual(s1["shelved"]["source_label"], "Project Gutenberg")
+        saved = (self.srv.DATA_DIR / "commons" / "library" / s1["shelved"]["file"]).read_text(encoding="utf-8")
+        self.assertIn("Alice was beginning", saved)
+        self.assertNotIn("Footer license text", saved)
+
+        # Shelve via explicit gutenberg:11
+        s2 = asyncio.run(h.shelve_public_book("alpha", "gutenberg:11", self.srv.DATA_DIR, {"shelve_daily_limit": 5}, day="2027-01-01", client=fc))
+        self.assertTrue(s2["ok"])
+        self.assertEqual(s2["shelved"]["source_label"], "Project Gutenberg")
+
+    def test_speak_two_hop_chain_and_anti_silent_drop(self):
+        fake_search = {
+            "ok": True, "category": "book", "query": "賓退錄",
+            "sources": ["维基文库(zh)"],
+            "items": [{"source": "维基文库(zh)", "title": "賓退錄", "snippet": "自序", "extra": {"shelvable": True}}],
+        }
+        fake_shelve = {
+            "ok": True, "category": "book", "query": "搬上架 賓退錄",
+            "sources": ["维基文库(zh)"],
+            "items": [{"source": "维基文库(zh)", "title": "賓退錄", "snippet": "正文"}],
+            "shelved": {"file": "賓退錄.txt", "title": "賓退錄", "chars": 24000, "source_label": "维基文库(zh)", "chapters_included": ["卷01", "卷02"], "chapters_total": 10},
+        }
+        # 2-hop: search -> shelve -> plain reply
+        with patch.object(self.srv, "generate", AsyncMock(side_effect=["[找书 賓退錄]", "[找书 搬上架 賓退錄]", "这次把前两卷正文都搬上架啦！"])), \
+             patch.object(self.srv, "lookup_discovery_for_resident", AsyncMock(side_effect=[fake_search, fake_shelve])) as m_lookup:
+            out = asyncio.run(self.srv.speak(self.srv.AGENTS["alpha"], "group", "light", "搬书"))
+            self.assertIn("前两卷", out)
+            self.assertEqual(m_lookup.await_count, 2)
+
+        # Anti-silent-drop: 2nd hop emits only a stripped [找书 ...] action -> triggers nudge plain reply
+        with patch.object(self.srv, "generate", AsyncMock(side_effect=["[找书 賓退錄]", "[找书 賓退錄 卷一]", "我刚查过了，书架上已经补上卷一和卷二。"])), \
+             patch.object(self.srv, "lookup_discovery_for_resident", AsyncMock(return_value=fake_search)):
+            out2 = asyncio.run(self.srv.speak(self.srv.AGENTS["alpha"], "group", "light", "查书"))
+            self.assertIn("卷一和卷二", out2)
+
 
 if __name__ == "__main__":
     unittest.main()
