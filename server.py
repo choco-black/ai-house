@@ -33,6 +33,7 @@ from fastapi.staticfiles import StaticFiles
 
 import habitat
 import world
+from core import events as core_events
 
 # On a Japanese/Chinese-locale Windows console (or with stdout redirected to a log) print() of Chinese text raises
 # UnicodeEncodeError, which used to bubble up and kill whatever was printing (diaries, fallbacks).
@@ -1258,7 +1259,7 @@ def build_prompt(agent, channel, history, extra=""):
     parts = [persona_of(agent) + ("\n\n" + roomie if roomie else ""), world_prompt() + ("\n" + nicks if nicks else "")]
     current = (f"【此刻】{clock_text(now)}\n{here}\n{where}"
                + (f"\n你还在这些群里：{groups}。" if groups else ""))
-    home = world.brief()
+    home = world.brief_for(aid)
     me = world.mind(aid)
     feed = world.feed(aid)
     if feed:
@@ -3012,6 +3013,20 @@ async def apply_actions(agent, channel, acts, hops):
                 res = habitat.write_shared_note(aid, agent.get("name", aid), s_title, s_body, DATA_DIR, day=day)
                 if res.get("ok"):
                     habitat.record_shared_write(aid, day, res["title"], res["file"], DATA_DIR)
+                    if CFG.get("habitat", {}).get("enabled", True) is not False:
+                        core_events.record_event(
+                            aid,
+                            event_type="shared_write",
+                            summary=f"{res['mode']}共享笔记《{res['title']}》",
+                            data_dir=DATA_DIR,
+                            day=day,
+                            initiator=_channel_initiator(aid, "chat", channel),
+                            visibility="house_public",
+                            status="OK",
+                            verified=True,
+                            target=res["title"],
+                            artifacts=[res["file"]],
+                        )
                     if world.enabled():
                         verb = "新建了" if res["mode"] == "create" else "补充了"
                         world.log("shared", [aid], f"{agent.get('name', aid)}{verb}共享笔记《{res['title']}》")
@@ -3100,7 +3115,7 @@ async def speak(agent, channel, tier, topic, extra="", hops=0):
                     hop_note = ""
                     try:
                         if look[0] == "查维基":
-                            wiki_res = await lookup_wiki_for_resident(aid, look[1], trigger="chat")
+                            wiki_res = await lookup_wiki_for_resident(aid, look[1], trigger="chat", channel=channel)
                             hop_note = habitat.format_wiki_for_prompt(wiki_res)
                         elif look[0] == "进工坊":
                             w_res, w_img_path = await lookup_workshop_for_resident(aid, look[1], trigger="chat", channel=channel, hold_lock=False)
@@ -3128,6 +3143,20 @@ async def speak(agent, channel, tier, topic, extra="", hops=0):
                                     if sh_img_path else
                                     "这条记录没有保存预览图。"
                                 )
+                                if CFG.get("habitat", {}).get("enabled", True) is not False:
+                                    core_events.record_event(
+                                        aid,
+                                        event_type="showcase",
+                                        summary=f"公开展示了工坊作品：{sh_res.get('title') or sh_res.get('query')}",
+                                        data_dir=DATA_DIR,
+                                        day=diary_day(),
+                                        initiator=_channel_initiator(aid, "chat", channel),
+                                        visibility="house_public",
+                                        status="OK",
+                                        verified=True,
+                                        target=str(sh_res.get("title") or sh_res.get("query") or ""),
+                                        artifacts=list(sh_res.get("published_files") or []),
+                                    )
                                 hop_note = (
                                     f"（你刚调出了自己最近完成的远程工坊作品：\n"
                                     f"任务：{sh_res.get('query', '')}\n"
@@ -3140,7 +3169,7 @@ async def speak(agent, channel, tier, topic, extra="", hops=0):
                                 hop_note = f"（[晒成果] 没找到可用作品：{sh_res.get('error', '')}。如实说明即可，不要再写 [晒成果]。）"
                         elif look[0] in REMOTE_VERB_TO_KIND:
                             r_kind = REMOTE_VERB_TO_KIND[look[0]]
-                            r_res, r_img_path = await lookup_remote_for_resident(aid, r_kind, look[1], trigger="chat")
+                            r_res, r_img_path = await lookup_remote_for_resident(aid, r_kind, look[1], trigger="chat", channel=channel)
                             can_see = bool(r_img_path and agent_can_vision(agent))
                             if can_see:
                                 vis_tok = CURRENT_IMAGE.set(r_img_path)
@@ -3148,13 +3177,26 @@ async def speak(agent, channel, tier, topic, extra="", hops=0):
                             hop_note = habitat.format_remote_for_prompt(r_kind, r_res, can_see_image=can_see)
                         elif look[0] in DISCOVERY_VERB_TO_CAT:
                             cat = DISCOVERY_VERB_TO_CAT[look[0]]
-                            d_res = await lookup_discovery_for_resident(aid, cat, look[1], trigger="chat")
+                            d_res = await lookup_discovery_for_resident(aid, cat, look[1], trigger="chat", channel=channel)
                             hop_note = habitat.format_discovery_for_prompt(cat, d_res, allow_shelve_followup=(hop == 0))
                         elif look[0] == "看书":
-                            book_res = read_book_for_resident(aid, look[1], trigger="chat")
+                            book_res = read_book_for_resident(aid, look[1], trigger="chat", channel=channel)
                             hop_note = habitat.format_book_for_prompt(book_res)
                         elif look[0] == "看共享":
                             sh_res = habitat.read_shared_note(look[1], DATA_DIR)
+                            if sh_res.get("ok") and CFG.get("habitat", {}).get("enabled", True) is not False:
+                                core_events.record_event(
+                                    aid,
+                                    event_type="shared_read",
+                                    summary=f"翻看了共享笔记《{sh_res.get('title') or look[1]}》",
+                                    data_dir=DATA_DIR,
+                                    day=diary_day(),
+                                    initiator=_channel_initiator(aid, "chat", channel),
+                                    visibility="private",
+                                    status="OK",
+                                    verified=True,
+                                    target=str(sh_res.get("title") or look[1]),
+                                )
                             hop_note = habitat.format_shared_for_prompt(sh_res)
                         elif look[0] == "上网" and agent_can_web(agent):
                             online = True
@@ -3218,7 +3260,25 @@ async def speak(agent, channel, tier, topic, extra="", hops=0):
         return text if bubbles else ""
 
 
-async def lookup_wiki_for_resident(aid, query, *, trigger="chat"):
+def _channel_initiator(aid, trigger, channel=""):
+    """Classify who initiated an action using trigger, channel kind, and latest message sender."""
+    if str(trigger or "").strip().lower() != "chat" or not channel:
+        return core_events.infer_initiator(trigger, actor=aid)
+    try:
+        ck = str(channel_info(channel).get("kind") or "")
+    except Exception:
+        ck = ""
+    last_sender = ""
+    try:
+        row = db.execute("SELECT sender FROM messages WHERE channel=? AND tier NOT IN ('error','news') ORDER BY id DESC LIMIT 1", (channel,)).fetchone()
+        if row:
+            last_sender = str(row["sender"] or "")
+    except Exception:
+        last_sender = ""
+    return core_events.infer_initiator(trigger, channel_kind=ck, last_sender=last_sender, actor=aid)
+
+
+async def lookup_wiki_for_resident(aid, query, *, trigger="chat", channel=""):
     """Read-only MediaWiki lookup gated by config & daily quota, recorded per resident."""
     wiki_cfg = CFG.get("wiki", {})
     if wiki_cfg.get("enabled", True) is False:
@@ -3233,6 +3293,20 @@ async def lookup_wiki_for_resident(aid, query, *, trigger="chat"):
         return {"ok": False, "query": str(query or "").strip()[:120], "error": f"今日维基查询次数已达上限（{limit}次）"}
     res = await habitat.fetch_wiki_summary(query, cfg=wiki_cfg)
     habitat.record_wiki_lookup(aid, day, query, res, DATA_DIR, trigger=trigger)
+    if CFG.get("habitat", {}).get("enabled", True) is not False:
+        core_events.record_event(
+            aid,
+            event_type="wiki",
+            summary=str(res.get("extract") or res.get("error") or "")[:240],
+            data_dir=DATA_DIR,
+            day=day,
+            initiator=_channel_initiator(aid, trigger, channel),
+            visibility="private" if trigger == "impulse" else "shared",
+            participants=[aid],
+            status="OK" if res.get("ok") else "FAILED",
+            verified=bool(res.get("ok")),
+            target=str(res.get("title") or query)[:80],
+        )
     return res
 
 
@@ -3254,7 +3328,7 @@ async def wiki_impulse(aid, query):
     return res
 
 
-def read_book_for_resident(aid, query, *, trigger="chat"):
+def read_book_for_resident(aid, query, *, trigger="chat", channel=""):
     """Slice the next chunk of a book from commons/library with per-resident bookmarks & daily quota."""
     lib_cfg = CFG.get("library", {})
     day = diary_day()
@@ -3264,6 +3338,20 @@ def read_book_for_resident(aid, query, *, trigger="chat"):
     chunk_chars = int(lib_cfg.get("chunk_chars", 1800))
     res = habitat.read_book_slice(aid, query, DATA_DIR, day=day, chunk_chars=chunk_chars)
     habitat.record_reading_log(aid, day, res, DATA_DIR, trigger=trigger)
+    if CFG.get("habitat", {}).get("enabled", True) is not False:
+        core_events.record_event(
+            aid,
+            event_type="reading",
+            summary=(f"读了《{res.get('title', query)}》进度 {res.get('pct', 0)}%" if res.get("ok") else str(res.get("error", ""))),
+            data_dir=DATA_DIR,
+            day=day,
+            initiator=_channel_initiator(aid, trigger, channel),
+            visibility="private" if trigger == "impulse" else "house_public",
+            status="OK" if res.get("ok") else "FAILED",
+            verified=bool(res.get("ok")),
+            target=str(res.get("title") or query)[:80],
+            meta={"pct": res.get("pct", 0), "book": res.get("book", "")},
+        )
     if res.get("ok") and world.enabled():
         world.log("read", [aid], f"{AGENTS[aid]['name']}读了《{res['title']}》一节（进度 {res['pct']}%）")
     return res
@@ -3294,6 +3382,19 @@ async def shared_impulse(aid, query):
         return res
     title = res.get("title") or query
     snippet = str(res.get("content") or "")[:240]
+    if CFG.get("habitat", {}).get("enabled", True) is not False:
+        core_events.record_event(
+            aid,
+            event_type="shared_read",
+            summary=f"翻看了共享笔记《{title}》",
+            data_dir=DATA_DIR,
+            day=diary_day(),
+            initiator="self",
+            visibility="private",
+            status="OK",
+            verified=True,
+            target=str(title),
+        )
     kv_set("feed:" + aid, json.dumps({"ts": time.time(), "text": f"[共享笔记 · {title}] {snippet}"}, ensure_ascii=False))
     if world.enabled():
         world.log("shared", [aid], f"{AGENTS[aid]['name']}翻看了共享笔记《{title}》")
@@ -3312,7 +3413,7 @@ DISCOVERY_VERB_TO_CAT = {
 }
 
 
-async def lookup_discovery_for_resident(aid, category, query, *, trigger="chat"):
+async def lookup_discovery_for_resident(aid, category, query, *, trigger="chat", channel=""):
     """Extensible read-only discovery lookup gated by config & daily quota, logged per resident."""
     disc_cfg = CFG.get("discovery") or {}
     if disc_cfg.get("enabled", True) is False:
@@ -3335,6 +3436,23 @@ async def lookup_discovery_for_resident(aid, category, query, *, trigger="chat")
         news_cfg=CFG.get("news_feed") or {},
     )
     habitat.record_discovery_log(aid, day, category, query, res, DATA_DIR, trigger=trigger)
+    if CFG.get("habitat", {}).get("enabled", True) is not False:
+        shelved = res.get("shelved") if isinstance(res.get("shelved"), dict) else None
+        first_item = (res.get("items") or [{}])[0] if isinstance(res.get("items"), list) and res.get("items") else {}
+        core_events.record_event(
+            aid,
+            event_type=f"discovery:{category}",
+            summary=str(first_item.get("title") or res.get("error") or query)[:240],
+            data_dir=DATA_DIR,
+            day=day,
+            initiator=_channel_initiator(aid, trigger, channel),
+            visibility="house_public" if shelved else ("private" if trigger == "impulse" else "shared"),
+            status="OK" if res.get("ok") else "FAILED",
+            verified=bool(res.get("ok")),
+            target=str((shelved or {}).get("title") or query)[:80],
+            artifacts=[str(shelved["file"])] if shelved and shelved.get("file") else [],
+            meta={"category": category, "shelved": bool(shelved)},
+        )
     if res.get("shelved") and isinstance(res["shelved"], dict):
         if world.enabled():
             src_label = str(res["shelved"].get("source_label") or "公版书库")
@@ -3421,7 +3539,7 @@ def save_remote_capture(image_b64):
     return sha, out
 
 
-async def lookup_remote_for_resident(aid, kind, query, *, trigger="chat"):
+async def lookup_remote_for_resident(aid, kind, query, *, trigger="chat", channel=""):
     """Dispatch a webpage screenshot or video storyboard job to the remote sandbox (Instabox)."""
     cfg = remote_worker_cfg()
     if not cfg.get("enabled", False):
@@ -3446,6 +3564,20 @@ async def lookup_remote_for_resident(aid, kind, query, *, trigger="chat"):
         public_res["image_url"] = f"/img/{sha}.jpg"
     public_res["sources"] = [public_res.get("method") or "instabox"]
     habitat.record_discovery_log(aid, day, kind, query, public_res, DATA_DIR, trigger=trigger, image_sha=sha)
+    if CFG.get("habitat", {}).get("enabled", True) is not False:
+        core_events.record_event(
+            aid,
+            event_type=f"remote:{kind}",
+            summary=str(public_res.get("description") or public_res.get("text") or public_res.get("error") or "")[:240],
+            data_dir=DATA_DIR,
+            day=day,
+            initiator=_channel_initiator(aid, trigger, channel),
+            visibility="private" if trigger == "impulse" else "shared",
+            status="OK" if public_res.get("ok") else "FAILED",
+            verified=bool(public_res.get("ok")),
+            target=str(public_res.get("title") or query)[:80],
+            artifacts=[public_res["image_url"]] if public_res.get("image_url") else [],
+        )
     if public_res.get("ok") and world.enabled():
         verb = "看网页" if kind == "webpage" else "看视频画面"
         world.log("discover", [aid], f"{AGENTS[aid]['name']}用[{verb}]看了：{str(public_res.get('title') or query)[:32]}")
@@ -3783,7 +3915,7 @@ def work_semaphore():
     return _work_sem_state["sem"]
 
 
-async def run_work_task(aid, task, *, web=False):
+async def run_work_task(aid, task, *, web=False, trigger="admin"):
     """Run a persistent workspace task through generate() with house-wide concurrency limit,
     private logging, honest workspace-diff status, and daily quota."""
     if aid not in AGENTS:
@@ -3845,6 +3977,21 @@ async def run_work_task(aid, task, *, web=False):
                     status=status,
                     changed_files=changed_files,
                 )
+                if CFG.get("habitat", {}).get("enabled", True) is not False:
+                    core_events.record_event(
+                        aid,
+                        event_type="work",
+                        summary=text or err_msg,
+                        data_dir=DATA_DIR,
+                        day=day,
+                        initiator=core_events.infer_initiator(trigger, actor=aid),
+                        visibility="private",
+                        status=status,
+                        verified=bool(ok and changed_files),
+                        target=str(task)[:80],
+                        artifacts=changed_files,
+                        model_used=f"{work_agent.get('provider', '')}:{work_agent.get('strong') or work_agent.get('model') or ''}",
+                    )
                 if world.enabled() and ok:
                     world.log("work", [aid], f"{agent['name']}在自己的房间里忙了一会儿。")
                 return {
@@ -4021,6 +4168,21 @@ async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, tri
                 habitat.record_work_log(aid, day, f"[远程工坊] {task_txt}", err_msg, DATA_DIR, status="FAILED")
                 habitat.record_discovery_log(aid, day, "workshop", task_txt, public_res, DATA_DIR, trigger=trigger)
                 habitat.record_workshop_project(aid, day, task_txt, public_res, DATA_DIR)
+                if CFG.get("habitat", {}).get("enabled", True) is not False:
+                    core_events.record_event(
+                        aid,
+                        event_type="workshop",
+                        summary=err_msg,
+                        data_dir=DATA_DIR,
+                        day=day,
+                        initiator=_channel_initiator(aid, trigger, channel),
+                        visibility="private",
+                        status="FAILED",
+                        verified=False,
+                        target=task_txt[:80],
+                        model_used=f"{plan_agent.get('provider', '')}:{plan_agent.get('strong') or plan_agent.get('model') or plan_agent.get('light') or ''}",
+                        meta={"trigger": trigger, "steps": 0, "published": False},
+                    )
                 return public_res, None
             ws_path = str(init_res.get("workspace") or ws_path)
             ws_files = list(init_res.get("files") or [])
@@ -4205,6 +4367,22 @@ async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, tri
             )
             habitat.record_discovery_log(aid, day, "workshop", task_txt, public_res, DATA_DIR, trigger=trigger, image_sha=sha)
             habitat.record_workshop_project(aid, day, task_txt, public_res, DATA_DIR)
+            if CFG.get("habitat", {}).get("enabled", True) is not False:
+                core_events.record_event(
+                    aid,
+                    event_type="workshop",
+                    summary=public_res["summary"] or err_msg,
+                    data_dir=DATA_DIR,
+                    day=day,
+                    initiator=_channel_initiator(aid, trigger, channel),
+                    visibility=visibility,
+                    status=status,
+                    verified=bool(ok and (changed_set or published_files)),
+                    target=project_slug or task_txt[:80],
+                    artifacts=published_files or changed_set,
+                    model_used=f"{plan_agent.get('provider', '')}:{plan_agent.get('strong') or plan_agent.get('model') or plan_agent.get('light') or ''}",
+                    meta={"trigger": trigger, "steps": steps_done, "published": bool(publish and published_files)},
+                )
             if world.enabled() and ok:
                 if publish and published_files:
                     world.log("work", [aid], f"{agent['name']}在远程工坊完成了新作品并放进公共项目区。")
@@ -4234,7 +4412,11 @@ async def write_diary(aid, day):
     rows = db.execute(f"SELECT channel, sender, text, ts FROM messages WHERE channel IN ({','.join('?' * len(chans))}) "
                       "AND tier NOT IN ('error','news') AND ts>=? AND ts<? ORDER BY id", chans + [start, start + 86400]).fetchall()
     has_chat = any(r["sender"] == aid for r in rows)
-    daily_acts = habitat.collect_daily_activities(aid, day, DATA_DIR) if CFG.get("habitat", {}).get("enabled", True) is not False else []
+    if CFG.get("habitat", {}).get("enabled", True) is not False:
+        event_lines = core_events.format_daily_events_for_diary(aid, day, DATA_DIR)
+        daily_acts = event_lines or habitat.collect_daily_activities(aid, day, DATA_DIR)
+    else:
+        daily_acts = []
     if not has_chat and not daily_acts:  # a day with neither speech nor recorded activity gets no entry
         return kv_set(f"diary:{aid}:{day}", "skipped")
     tz, lines, last = house_now().tzinfo, [], None
@@ -5815,6 +5997,22 @@ async def api_world_log(request: Request, day: str = ""):
     if day and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
         raise HTTPException(400, "日期格式不对")
     return {"day": day or house_now().strftime("%Y-%m-%d"), "log": world.day_log(day)}
+
+
+@app.get("/api/habitat/events/{aid}")
+async def api_habitat_events(request: Request, aid: str, day: str = "", limit: int = 50, days: int = 30):
+    require_user(request)
+    if aid not in AGENTS:
+        raise HTTPException(404, "没有这个成员")
+    if day and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        raise HTTPException(400, "日期格式不对")
+    lim = min(200, max(1, int(limit)))
+    win = max(1, min(365, int(days)))
+    return {
+        "agent": aid,
+        "events": core_events.list_events(aid, DATA_DIR, day=day, limit=lim),
+        "stats": core_events.summarize_activity_stats(aid, DATA_DIR, days=win),
+    }
 
 
 @app.get("/api/world")

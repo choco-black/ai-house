@@ -7,6 +7,8 @@ import re
 import time
 from datetime import timedelta
 
+from core import events as core_events
+
 S = None  # the server module, set by init()
 SEED = [("大米", 5, "斤"), ("鸡蛋", 12, "个"), ("番茄", 4, "个"), ("青菜", 2, "把"), ("土豆", 3, "个"), ("鸡胸肉", 2, "块"),
         ("挂面", 2, "把"), ("泡面", 4, "包"), ("冻饺子", 1, "袋"), ("牛奶", 2, "盒")]
@@ -226,7 +228,7 @@ def day_start():
 
 
 def recent_log(limit=150, since=0):
-    rows = S.db.execute("SELECT ts, kind, text FROM world_log WHERE ts>=? ORDER BY id DESC LIMIT ?", (since, limit))
+    rows = S.db.execute("SELECT ts, kind, actors, text FROM world_log WHERE ts>=? ORDER BY id DESC LIMIT ?", (since, limit))
     return [dict(r) for r in rows][::-1]
 
 
@@ -653,7 +655,12 @@ def library_text():
 
 
 def brief():
-    """A few lines of shared reality for every prompt: what happened at home today, the fridge, the notes on its door."""
+    """Backward-compatible wrapper returning the shared house reality without personal private events."""
+    return brief_for(None)
+
+
+def brief_for(resident_id=None):
+    """Shared house reality plus (when resident_id is set) private/shared events visible only to that resident."""
     if not enabled():
         return ""
     tz = S.house_now().tzinfo
@@ -669,6 +676,13 @@ def brief():
         if stuck:
             out += ("\n公告板上的便签（办完了、过时了，或者贴给你的事你做到了，就撕下来）：\n"
                     + "\n".join(note_line(n) for n in stuck))
+        if resident_id and S.CFG.get("habitat", {}).get("enabled", True) is not False:
+            personal = core_events.format_personal_brief(
+                resident_id, S.diary_day(), S.DATA_DIR,
+                resident_ids=list(S.AGENTS.keys()), limit=6,
+            )
+            if personal:
+                out += "\n" + personal
         return out
     rows = recent_log(7, day_start())
     lines = [f"{S.datetime.fromtimestamp(r['ts'], tz).strftime('%H:%M')} {r['text']}" for r in rows]
@@ -688,7 +702,7 @@ def brief():
         out += "\n现在在外面：" + "；".join(f"{names(o['people'])}在{OUT[o['kind']][1]}（大约 {clock(o['until'])} 回来）" for o in out_now)
     pl = plans()[:4]
     if pl:
-        out += "\n约好的事（回就写 [答应 编号] 或 [不去 编号 为什么]）：\n" + "\n".join(plan_line(p) for p in pl)
+        out += "\n约好的事（回就写 [答应 编号] 或 [不去 编号 为什么]）：\n" + "\n".join(plan_line(p, viewer=resident_id or "") for p in pl)
     out += weather_text()
     out += library_text()
     board = news_updates(S.house_now())
@@ -698,6 +712,13 @@ def brief():
         board = "冰箱门" if life_sim_enabled("meals") else "公告板"
         out += (f"\n{board}上贴着的便签（办完了、过时了，或者贴给你的事你做到了，就撕下来）：\n"
                 + "\n".join(note_line(n) for n in stuck))
+    if resident_id and S.CFG.get("habitat", {}).get("enabled", True) is not False:
+        personal = core_events.format_personal_brief(
+            resident_id, S.diary_day(), S.DATA_DIR,
+            resident_ids=list(S.AGENTS.keys()), limit=6,
+        )
+        if personal:
+            out += "\n" + personal
     return out
 
 
