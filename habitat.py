@@ -2745,7 +2745,11 @@ def format_discovery_for_prompt(category: str, result: dict) -> str:
     return f"（[{verb} {query}] 没查到结果：{reason}。可以直说没查到，不要再写 [{verb}]。）"
 
 
-def _read_safe_text_file(base_dir: Path, rel_path: str, max_bytes: int = 65536) -> dict:
+_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"})
+_HTML_EXTS = frozenset({".html", ".htm"})
+
+
+def resolve_safe_subfile(base_dir: Path, rel_path: str) -> tuple[Path, str]:
     raw_rel = str(rel_path or "").replace("\\", "/").strip()
     if not raw_rel or "\x00" in raw_rel or raw_rel.startswith("/"):
         raise ValueError("非法文件路径")
@@ -2761,17 +2765,44 @@ def _read_safe_text_file(base_dir: Path, rel_path: str, max_bytes: int = 65536) 
         raise ValueError("路径越界")
     if not target.is_file():
         raise FileNotFoundError("文件不存在")
+    return target, target.relative_to(base_resolved).as_posix()
+
+
+def resolve_commons_file(sub: str, rel_path: str, data_dir: Path) -> tuple[Path, str]:
+    clean_sub = str(sub or "").strip().lower()
+    if clean_sub not in ALLOWED_COMMONS_SUBS:
+        raise ValueError("公共空间分区不合法")
+    return resolve_safe_subfile(ensure_commons(data_dir) / clean_sub, rel_path)
+
+
+def _read_safe_text_file(base_dir: Path, rel_path: str, max_bytes: int = 65536) -> dict:
+    target, rel_posix = resolve_safe_subfile(base_dir, rel_path)
     st = target.stat()
+    ext = target.suffix.lower()
+    is_image = ext in _IMAGE_EXTS
+    is_html = ext in _HTML_EXTS
+    eff_max = max(max_bytes, 262144) if is_html else max_bytes
     with target.open("rb") as fh:
-        sample = fh.read(max_bytes + 1)
-    rel_posix = target.relative_to(base_resolved).as_posix()
+        sample = fh.read(eff_max + 1)
     if b"\x00" in sample[:4096]:
-        return {"path": rel_posix, "size": st.st_size, "binary": True, "truncated": False, "content": ""}
-    truncated = len(sample) > max_bytes
-    chunk = sample[:max_bytes]
+        return {
+            "path": rel_posix,
+            "size": st.st_size,
+            "ext": ext,
+            "is_image": is_image,
+            "is_html": is_html,
+            "binary": True,
+            "truncated": False,
+            "content": "",
+        }
+    truncated = len(sample) > eff_max
+    chunk = sample[:eff_max]
     return {
         "path": rel_posix,
         "size": st.st_size,
+        "ext": ext,
+        "is_image": is_image,
+        "is_html": is_html,
         "binary": False,
         "truncated": truncated,
         "content": chunk.decode("utf-8", errors="replace"),

@@ -4,27 +4,120 @@ import { S, face } from './state.js';
 let hooks = { onDM: () => {} };
 export function bindSpaceHooks(h) { hooks = { ...hooks, ...h }; }
 
-export function showFileModal(title, meta, content, { binary = false, truncated = false, imageUrl = '' } = {}) {
+function injectSandboxStorageShim(html) {
+  const shim = `<script>(function(){function makeStore(){var m=new Map();return{get length(){return m.size;},key:function(i){return Array.from(m.keys())[i]||null;},getItem:function(k){k=String(k);return m.has(k)?m.get(k):null;},setItem:function(k,v){m.set(String(k),String(v));},removeItem:function(k){m.delete(String(k));},clear:function(){m.clear();}};}try{void window.localStorage;}catch(e){try{Object.defineProperty(window,'localStorage',{value:makeStore(),configurable:true});}catch(_){}}try{void window.sessionStorage;}catch(e){try{Object.defineProperty(window,'sessionStorage',{value:makeStore(),configurable:true});}catch(_){}}})();<` + `/script>`;
+  const src = String(html || '');
+  const headMatch = src.match(/<head[^>]*>/i);
+  if (headMatch) {
+    const idx = headMatch.index + headMatch[0].length;
+    return src.slice(0, idx) + shim + src.slice(idx);
+  }
+  return shim + src;
+}
+
+function fileIcon(name) {
+  const low = String(name || '').toLowerCase();
+  if (low.endsWith('.html') || low.endsWith('.htm')) return '🌐';
+  if (/\.(png|jpg|jpeg|webp|gif|svg)$/.test(low)) return '🖼️';
+  return '📄';
+}
+
+export function showFileModal(
+  title,
+  meta,
+  content,
+  { binary = false, truncated = false, imageUrl = '', isHtml = false, previewUrl = '', downloadUrl = '', defaultRun = false } = {}
+) {
   $('fmTitle').textContent = title;
-  $('fmMeta').textContent = meta + (truncated ? ' · 内容超过 64KB，已截断' : '');
-  if (imageUrl) {
-    $('fmBody').innerHTML = `<div style="text-align:center"><img src="${esc(imageUrl)}" alt="${esc(title)}" style="max-width:100%;max-height:70vh;border-radius:8px;border:1px solid var(--line)"></div>`;
-    $('fmCopy').classList.add('hidden');
-  } else if (binary) {
-    $('fmBody').innerHTML = '<div class="empty">这是二进制文件，暂不支持文本预览。</div>';
-    $('fmCopy').classList.add('hidden');
-  } else {
-    $('fmBody').innerHTML = `<pre>${esc(content)}</pre>`;
-    $('fmCopy').classList.remove('hidden');
-    $('fmCopy').textContent = '复制内容';
-    $('fmCopy').onclick = async () => {
+  $('fmMeta').textContent = meta + (truncated ? ' · 内容超过限制，已截断' : '');
+  const card = $('fileModal')?.querySelector('.file-card');
+  const runBtn = $('fmRun');
+  const openTab = $('fmOpenTab');
+  const dlLink = $('fmDownload');
+  const copyBtn = $('fmCopy');
+  const body = $('fmBody');
+  const fname = String(title || 'file').split('/').pop().split(':').pop() || 'file';
+
+  if (card) card.classList.remove('preview-mode');
+  if (runBtn) { runBtn.classList.add('hidden'); runBtn.onclick = null; }
+  if (openTab) { openTab.classList.add('hidden'); openTab.removeAttribute('href'); }
+  if (dlLink) { dlLink.classList.add('hidden'); dlLink.removeAttribute('href'); dlLink.onclick = null; }
+  if (copyBtn) { copyBtn.classList.add('hidden'); copyBtn.onclick = null; }
+
+  if (dlLink && downloadUrl) {
+    dlLink.href = downloadUrl;
+    dlLink.download = fname;
+    dlLink.classList.remove('hidden');
+  } else if (dlLink && !binary && content) {
+    dlLink.href = '#';
+    dlLink.download = fname;
+    dlLink.onclick = e => {
+      e.preventDefault();
+      const blob = new Blob([content], { type: isHtml ? 'text/html;charset=utf-8' : 'text/plain;charset=utf-8' });
+      const u = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = u;
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(u), 1500);
+    };
+    dlLink.classList.remove('hidden');
+  }
+
+  if (openTab && (imageUrl || previewUrl)) {
+    openTab.href = imageUrl || previewUrl;
+    openTab.classList.remove('hidden');
+  }
+
+  const wireCopy = () => {
+    if (!copyBtn) return;
+    copyBtn.classList.remove('hidden');
+    copyBtn.textContent = '复制内容';
+    copyBtn.onclick = async () => {
       try {
         await navigator.clipboard.writeText(content);
-        $('fmCopy').textContent = '已复制 ✓';
+        copyBtn.textContent = '已复制 ✓';
       } catch {
-        $('fmCopy').textContent = '复制失败';
+        copyBtn.textContent = '复制失败';
       }
     };
+  };
+
+  if (imageUrl) {
+    body.innerHTML = `<div style="text-align:center"><img src="${esc(imageUrl)}" alt="${esc(title)}" style="max-width:100%;max-height:70vh;border-radius:8px;border:1px solid var(--line)"></div>`;
+  } else if (isHtml && !binary && content) {
+    let mode = defaultRun ? 'run' : 'code';
+    const renderMode = m => {
+      mode = m;
+      if (m === 'run') {
+        if (card) card.classList.add('preview-mode');
+        body.innerHTML = '';
+        const frame = document.createElement('iframe');
+        frame.className = 'file-frame';
+        frame.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals');
+        frame.setAttribute('referrerpolicy', 'no-referrer');
+        frame.srcdoc = injectSandboxStorageShim(content);
+        body.appendChild(frame);
+        if (runBtn) runBtn.textContent = '📄 看源码';
+      } else {
+        if (card) card.classList.remove('preview-mode');
+        body.innerHTML = `<pre>${esc(content)}</pre>`;
+        if (runBtn) runBtn.textContent = '▶️ 沙盒试玩';
+      }
+    };
+    if (runBtn) {
+      runBtn.classList.remove('hidden');
+      runBtn.onclick = () => renderMode(mode === 'run' ? 'code' : 'run');
+    }
+    wireCopy();
+    renderMode(mode);
+  } else if (binary) {
+    body.innerHTML = '<div class="empty">这是二进制文件，暂不支持文本预览。' + (downloadUrl ? '可点击右上角「下载」保存到本地。' : '') + '</div>';
+  } else {
+    body.innerHTML = `<pre>${esc(content)}</pre>`;
+    wireCopy();
   }
   $('fileModal').classList.remove('hidden');
 }
@@ -75,8 +168,8 @@ export async function renderSpace(focusWork = false) {
           files.length
             ? files
                 .map(f => deletable
-                  ? `<div class="file-row"><button type="button" class="file-item" data-csub="${sub}" data-cpath="${esc(f)}">📄 ${esc(f)}</button><button type="button" class="file-del" data-cdel-sub="${sub}" data-cdel-path="${esc(f)}" title="删除">×</button></div>`
-                  : `<button type="button" class="file-item" data-csub="${sub}" data-cpath="${esc(f)}">📄 ${esc(f)}</button>`)
+                  ? `<div class="file-row"><button type="button" class="file-item" data-csub="${sub}" data-cpath="${esc(f)}">${fileIcon(f)} ${esc(f)}</button><button type="button" class="file-del" data-cdel-sub="${sub}" data-cdel-path="${esc(f)}" title="删除">×</button></div>`
+                  : `<button type="button" class="file-item" data-csub="${sub}" data-cpath="${esc(f)}">${fileIcon(f)} ${esc(f)}</button>`)
                 .join('')
             : '<div class="hint">这里还是空的。</div>'
         }</div>
@@ -124,7 +217,14 @@ export async function renderSpace(focusWork = false) {
       btn.onclick = async () => {
         try {
           const r = await api(`/api/admin/commons/file?sub=${encodeURIComponent(btn.dataset.csub)}&path=${encodeURIComponent(btn.dataset.cpath)}`);
-          showFileModal(`commons/${btn.dataset.csub}/${r.path}`, fmtBytes(r.size), r.content, r);
+          showFileModal(`commons/${btn.dataset.csub}/${r.path}`, fmtBytes(r.size), r.content || '', {
+            ...r,
+            imageUrl: r.image_url || '',
+            isHtml: Boolean(r.is_html),
+            previewUrl: r.preview_url || '',
+            downloadUrl: r.download_url || '',
+            defaultRun: Boolean(r.is_html && !r.truncated),
+          });
         } catch (err) {
           showFileModal('无法预览', '', err.message);
         }
@@ -360,13 +460,18 @@ export async function renderSpace(focusWork = false) {
           return;
         }
         box.innerHTML = files
-          .map(f => `<button type="button" class="file-item" data-rwpath="${esc(f.path)}"><span>📄 ${esc(f.path)}</span><small class="hint" style="margin:0 0 0 auto">${fmtBytes(f.size)}</small></button>`)
+          .map(f => `<button type="button" class="file-item" data-rwpath="${esc(f.path)}"><span>${fileIcon(f.path)} ${esc(f.path)}</span><small class="hint" style="margin:0 0 0 auto">${fmtBytes(f.size)}</small></button>`)
           .join('');
         box.querySelectorAll('[data-rwpath]').forEach(fb => {
           fb.onclick = async () => {
             try {
               const fRes = await api(`/api/admin/remote/workshop/${encodeURIComponent(aid)}/file?path=${encodeURIComponent(fb.dataset.rwpath)}`);
-              showFileModal(`instabox:${aid}/${fRes.path}`, fmtBytes(fRes.size), fRes.content || '', fRes.image_url ? { imageUrl: fRes.image_url } : fRes);
+              showFileModal(`instabox:${aid}/${fRes.path}`, fmtBytes(fRes.size), fRes.content || '', {
+                ...fRes,
+                imageUrl: fRes.image_url || '',
+                isHtml: Boolean(fRes.is_html),
+                defaultRun: Boolean(fRes.is_html && !fRes.truncated),
+              });
             } catch (err) {
               showFileModal('无法预览', '', err.message);
             }

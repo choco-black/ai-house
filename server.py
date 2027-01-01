@@ -23,6 +23,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 import uvicorn
@@ -1040,7 +1041,8 @@ REMOTE_ACTIONS_EXTRA = (
 
 REMOTE_WORKSHOP_ACTION = (
     "\n[进工坊 任务描述] —— 去 8G 远程工坊（Instabox 你的专属持久化目录，有 Python/Node/Chromium/FFmpeg/PIL/NumPy）"
-    "写代码、跑脚本、生成网页/图表/小工具；只写这一行，完成后结果、文件清单和预览图会给你看"
+    "写代码、跑脚本、生成网页/图表/小工具；只写这一行，完成后结果、文件清单和预览图会给你看\n"
+    "[晒成果] —— 把你最近一次在远程工坊做好的成品和预览图直接发到当前聊天里（不要只嘴上说“我发了/重新发送”，必须写 [晒成果] 才会真的把图发出来）"
 )
 
 
@@ -2819,7 +2821,7 @@ def clean(agent, text):
 
 
 TAG_RX = re.compile(r"[\[【][^\]】]*[\]】]")
-ACTION_RE = re.compile(r"^\s*[\[【]\s*(画画|拍照|发起投票|结束投票|投票|关闹钟|闹钟|群简介|改群名|点外卖|拍一拍|拍了拍|换头像|做饭|买菜|上网|查维基|找书|找歌|搜资讯|查作品|看视频画面|看网页|看视频|看书|写共享|看共享|进工坊|私聊|心情|记住|撕便签|便签|布置|订购|收菜|热菜|端出来|倒掉|出门|答应|不去|取消|健身|约|喝|群|晚点睡|睡觉|搜索|去|做|吃|不说话)\s*[:：]?\s*([^\]】]*)[\]】]\s*(.*)$")
+ACTION_RE = re.compile(r"^\s*[\[【]\s*(画画|拍照|发起投票|结束投票|投票|关闹钟|闹钟|群简介|改群名|点外卖|拍一拍|拍了拍|换头像|做饭|买菜|上网|查维基|找书|找歌|搜资讯|查作品|看视频画面|看网页|看视频|看书|写共享|看共享|进工坊|晒成果|私聊|心情|记住|撕便签|便签|布置|订购|收菜|热菜|端出来|倒掉|出门|答应|不去|取消|健身|约|喝|群|晚点睡|睡觉|搜索|去|做|吃|不说话)\s*[:：]?\s*([^\]】]*)[\]】]\s*(.*)$")
 # the same verbs tacked onto the end of a line ("鸡腿吃了没？[拍一拍 群主]"): still an action, not text to show
 TAIL_ACTION_RE = re.compile(r"[\[【]\s*(" + ACTION_RE.pattern.split("(", 1)[1].split(")", 1)[0]
                             + r")\s*[:：]?\s*([^\]】]*)[\]】]\s*$")
@@ -3051,13 +3053,13 @@ async def speak(agent, channel, tier, topic, extra="", hops=0):
             note_art_intent(aid, text, acts)
         except Exception as e:
             print("[art]", str(e)[:120])
-        look = next(((kind, arg or rest) for kind, arg, rest in acts if kind in ("搜索", "上网", "查维基", "看书", "看共享", "找书", "找歌", "搜资讯", "查作品", "看视频", "看网页", "看视频画面", "进工坊")), None)
+        look = next(((kind, arg or rest) for kind, arg, rest in acts if kind in ("搜索", "上网", "查维基", "看书", "看共享", "找书", "找歌", "搜资讯", "查作品", "看视频", "看网页", "看视频画面", "进工坊", "晒成果")), None)
         workshop_preview_sha = ""
         if look:  # it looked something up: show it what it found and let it answer once more
             online = False
             act_map = {"查维基": "wiki", "上网": "web", "搜索": "search", "看书": "read", "看共享": "shared",
                        "找书": "book", "找歌": "music", "搜资讯": "news", "查作品": "media", "看视频": "video",
-                       "看网页": "webpage", "看视频画面": "video_frames", "进工坊": "workshop"}
+                       "看网页": "webpage", "看视频画面": "video_frames", "进工坊": "workshop", "晒成果": "workshop"}
             act_kind = act_map[look[0]]
             await emit_activity(aid, act_kind, look[1], channel=channel)
             vis_tok = None
@@ -3075,6 +3077,34 @@ async def speak(agent, channel, tier, topic, extra="", hops=0):
                     if w_res.get("ok") and w_res.get("image_sha"):
                         workshop_preview_sha = str(w_res["image_sha"])
                     more = (extra + "\n" if extra else "") + habitat.format_workshop_for_prompt(look[1], w_res, can_see_image=can_see)
+                elif look[0] == "晒成果":
+                    sh_res, sh_img_path = latest_workshop_result(aid, look[1])
+                    if sh_res.get("ok"):
+                        can_see = bool(sh_img_path and agent_can_vision(agent))
+                        if sh_img_path:
+                            workshop_preview_sha = str(sh_res["image_sha"])
+                            if can_see:
+                                vis_tok = CURRENT_IMAGE.set(sh_img_path)
+                                use_vision_slot = bool((agent.get("slots") or {}).get("vision"))
+                        pub_txt = "、".join(f"commons/projects/{p}" for p in sh_res.get("published_files") or []) or "（暂无已同步的公共项目文件）"
+                        img_hint = (
+                            "预览图已附带在本轮消息里，且回复时会自动发进群里。"
+                            if sh_img_path and can_see else
+                            "预览图会在你回复时自动发进群里（当前线路不支持识图，不要编造画面细节）。"
+                            if sh_img_path else
+                            "这条记录没有保存预览图。"
+                        )
+                        more = (
+                            (extra + "\n" if extra else "")
+                            + f"（你刚调出了自己最近完成的远程工坊作品：\n"
+                            + f"任务：{sh_res.get('query', '')}\n"
+                            + f"日期：{sh_res.get('day', '')}\n"
+                            + f"已同步文件：{pub_txt}\n"
+                            + f"{img_hint}\n"
+                            + "用你自己的话自然介绍它，不要再写 [晒成果] 或 [进工坊]。）"
+                        )
+                    else:
+                        more = (extra + "\n" if extra else "") + f"（[晒成果] 没找到可用作品：{sh_res.get('error', '')}。如实说明即可，不要再写 [晒成果]。）"
                 elif look[0] in REMOTE_VERB_TO_KIND:
                     r_kind = REMOTE_VERB_TO_KIND[look[0]]
                     r_res, r_img_path = await lookup_remote_for_resident(aid, r_kind, look[1], trigger="chat")
@@ -3107,7 +3137,7 @@ async def speak(agent, channel, tier, topic, extra="", hops=0):
                     follow_slot = "web" if online else ("vision" if use_vision_slot else ("think" if tier == "strong" else "chat"))
                     follow_agent = resolve_slot_agent(agent, follow_slot)
                     text, acts = parse_actions(clean(agent, await generate(follow_agent, prompt, tier, topic, web=online, turn=turn)))
-                    acts = [a for a in acts if a[0] not in ("搜索", "上网", "查维基", "看书", "看共享", "找书", "找歌", "搜资讯", "查作品", "看视频", "看网页", "看视频画面", "进工坊")]
+                    acts = [a for a in acts if a[0] not in ("搜索", "上网", "查维基", "看书", "看共享", "找书", "找歌", "搜资讯", "查作品", "看视频", "看网页", "看视频画面", "进工坊", "晒成果")]
                 except GeminiTurnSkipped:
                     return ""
                 except Exception as e:
@@ -3374,6 +3404,32 @@ async def lookup_workshop_for_resident(aid, task, *, trigger="chat", channel="",
         return await run_workshop_task(aid, task, publish=True, show_desktop=False, trigger=trigger, channel=channel, hold_lock=hold_lock)
     except Exception as exc:
         return {"ok": False, "status": "FAILED", "agent": aid, "error": str(exc)[:300]}, None
+
+
+def latest_workshop_result(aid, query=""):
+    """Fetch the resident's latest completed workshop record & preview image without waking Instabox."""
+    rows = habitat.list_discovery_history(aid, DATA_DIR, limit=25)
+    ok_ws = [r for r in rows if r.get("category") == "workshop" and r.get("ok")]
+    if not ok_ws:
+        return {"ok": False, "error": "你还没有已完成的远程工坊作品，可以先用 [进工坊 任务描述] 做一个。"}, None
+    q = str(query or "").strip().lower()
+    picked = ok_ws[0]
+    if q:
+        for r in ok_ws:
+            if q in str(r.get("query") or "").lower() or q in str(r.get("snippet") or "").lower():
+                picked = r
+                break
+    sha = str(picked.get("image_sha") or "").strip()
+    img_p = image_path(sha) if sha and image_path(sha).is_file() else None
+    prefix = f"{habitat.safe_id(aid)}/"
+    proj_files = [p for p in habitat.list_commons_sub_files("projects", DATA_DIR, limit=80) if p.startswith(prefix)]
+    return {
+        "ok": True,
+        "query": str(picked.get("query") or ""),
+        "day": str(picked.get("day") or ""),
+        "image_sha": sha if img_p else "",
+        "published_files": proj_files[:8],
+    }, img_p
 
 
 async def workshop_impulse(aid, task):
@@ -6679,11 +6735,62 @@ async def admin_resident_file(aid: str, request: Request, path: str = ""):
 async def admin_commons_file(request: Request, sub: str = "", path: str = ""):
     require_user(request)
     try:
-        return habitat.read_commons_file(sub, path, DATA_DIR)
+        res = habitat.read_commons_file(sub, path, DATA_DIR)
     except ValueError as e:
         raise HTTPException(400, str(e))
     except FileNotFoundError as e:
         raise HTTPException(404, str(e))
+    qs = f"sub={quote(str(sub or '').strip().lower(), safe='')}&path={quote(res['path'], safe='')}"
+    res["download_url"] = f"/api/admin/commons/raw?{qs}&download=1"
+    if res.get("is_image"):
+        res["image_url"] = f"/api/admin/commons/raw?{qs}"
+    if res.get("is_html"):
+        res["preview_url"] = f"/api/admin/commons/raw?{qs}"
+    return res
+
+
+@app.get("/api/admin/commons/raw")
+async def admin_commons_raw(request: Request, sub: str = "", path: str = "", download: int = 0):
+    require_user(request)
+    try:
+        target, _rel = habitat.resolve_commons_file(sub, path, DATA_DIR)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    st = target.stat()
+    if st.st_size > 16 * 1024 * 1024:
+        raise HTTPException(413, "文件过大（超过 16MB）")
+    raw = target.read_bytes()
+    ext = target.suffix.lower()
+    encoded_name = quote(target.name, safe="")
+    base_headers = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=60"}
+    if download:
+        return Response(
+            raw,
+            media_type="application/octet-stream",
+            headers={**base_headers, "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}"},
+        )
+    img_mimes = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif"}
+    if ext in img_mimes:
+        return Response(raw, media_type=img_mimes[ext], headers=base_headers)
+    if ext == ".svg":
+        return Response(
+            raw,
+            media_type="image/svg+xml",
+            headers={**base_headers, "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox"},
+        )
+    if ext in (".html", ".htm"):
+        return Response(
+            raw,
+            media_type="text/html; charset=utf-8",
+            headers={**base_headers, "Content-Security-Policy": "sandbox allow-scripts allow-forms allow-modals"},
+        )
+    return Response(
+        raw,
+        media_type="application/octet-stream",
+        headers={**base_headers, "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}"},
+    )
 
 
 @app.post("/api/admin/library/upload")
@@ -6821,6 +6928,7 @@ async def admin_remote_workshop_file(aid: str, request: Request, path: str = "")
         if sha:
             res["image_sha"] = sha
             res["image_url"] = f"/img/{sha}.jpg"
+    res["is_html"] = str(res.get("path") or "").lower().endswith((".html", ".htm"))
     return res
 
 

@@ -250,7 +250,9 @@ code, pre, .mono { font-family: var(--mono); }
 
 /* File preview modal */
 .file-card { width: min(820px, 100%); display: flex; flex-direction: column; gap: 12px; }
-.file-head { display: flex; align-items: center; gap: 8px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.file-card.preview-mode { width: min(1080px, 94vw); max-width: 94vw; }
+.file-head { display: flex; align-items: center; gap: 8px; padding-bottom: 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.file-frame { width: 100%; height: min(72vh, 720px); border: 1px solid var(--line); border-radius: 8px; background: #fff; display: block; }
 .file-head b { display: block; font-family: var(--mono); font-size: 13.5px; overflow-wrap: anywhere; }
 .file-head small { color: var(--mute); font-size: 12px; font-variant-numeric: tabular-nums; }
 .file-body pre {

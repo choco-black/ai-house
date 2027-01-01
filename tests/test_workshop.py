@@ -564,6 +564,87 @@ class TestWorkshop(unittest.TestCase):
         self.assertEqual(out, "看到了测试图")
         self.assertEqual(seen, [("gemini_api", "g-flash"), ("api", "m2")])
 
+    def test_commons_raw_preview_download_and_security(self):
+        fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        html_bytes = b"<!doctype html><html><head></head><body><h1>Hi</h1></body></html>"
+        synced = [
+            {"path": "index.html", "size": len(html_bytes), "content_b64": base64.b64encode(html_bytes).decode("ascii")},
+            {"path": "preview.png", "size": len(fake_png), "content_b64": base64.b64encode(fake_png).decode("ascii")},
+        ]
+        self.srv.habitat.save_workshop_project_files("alpha", "demo", synced, self.srv.DATA_DIR)
+
+        r_html_meta = self.client.get("/api/admin/commons/file", params={"sub": "projects", "path": "alpha/demo/index.html"})
+        self.assertEqual(r_html_meta.status_code, 200)
+        jm = r_html_meta.json()
+        self.assertTrue(jm["is_html"])
+        self.assertFalse(jm["is_image"])
+        self.assertIn("/api/admin/commons/raw", jm["preview_url"])
+        self.assertIn("download=1", jm["download_url"])
+
+        r_png_meta = self.client.get("/api/admin/commons/file", params={"sub": "projects", "path": "alpha/demo/preview.png"})
+        self.assertEqual(r_png_meta.status_code, 200)
+        jp = r_png_meta.json()
+        self.assertTrue(jp["is_image"])
+        self.assertIn("/api/admin/commons/raw", jp["image_url"])
+        self.assertIn("download=1", jp["download_url"])
+
+        r_raw_html = self.client.get("/api/admin/commons/raw", params={"sub": "projects", "path": "alpha/demo/index.html"})
+        self.assertEqual(r_raw_html.status_code, 200)
+        self.assertIn("text/html", r_raw_html.headers.get("content-type", ""))
+        self.assertIn("sandbox allow-scripts", r_raw_html.headers.get("content-security-policy", ""))
+        self.assertEqual(r_raw_html.headers.get("x-content-type-options"), "nosniff")
+
+        r_raw_png = self.client.get("/api/admin/commons/raw", params={"sub": "projects", "path": "alpha/demo/preview.png"})
+        self.assertEqual(r_raw_png.status_code, 200)
+        self.assertEqual(r_raw_png.headers.get("content-type"), "image/png")
+
+        r_dl = self.client.get("/api/admin/commons/raw", params={"sub": "projects", "path": "alpha/demo/index.html", "download": 1})
+        self.assertEqual(r_dl.status_code, 200)
+        self.assertIn("attachment", r_dl.headers.get("content-disposition", ""))
+
+        r_bad = self.client.get("/api/admin/commons/raw", params={"sub": "projects", "path": "../escape.txt"})
+        self.assertEqual(r_bad.status_code, 400)
+
+    def test_showcase_action_resends_latest_workshop_preview(self):
+        import hashlib
+        sha = hashlib.sha256(FAKE_JPEG).hexdigest()
+        self.srv.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        self.srv.image_path(sha).write_bytes(FAKE_JPEG)
+        self.srv.habitat.record_discovery_log(
+            "alpha",
+            self.srv.diary_day(),
+            "workshop",
+            "做个小看板",
+            {"ok": True, "sources": ["instabox-workshop"]},
+            self.srv.DATA_DIR,
+            trigger="chat",
+            image_sha=sha,
+        )
+        said, acts = self.srv.parse_actions("[晒成果]")
+        self.assertEqual(said, "")
+        self.assertEqual(acts[0][0], "晒成果")
+
+        calls = []
+
+        async def fake_generate(agent, prompt, tier, topic, web=False, turn=None):
+            calls.append(self.srv.CURRENT_IMAGE.get())
+            if len(calls) == 1:
+                return "[晒成果]"
+            return "把刚才做好的看板图发出来啦"
+
+        fake_list = AsyncMock()
+        fake_exec = AsyncMock()
+        with patch.object(self.srv, "generate", side_effect=fake_generate), \
+             patch.object(self.srv.habitat, "list_remote_workshop", fake_list), \
+             patch.object(self.srv.habitat, "exec_remote_workshop", fake_exec):
+            reply = asyncio.run(asyncio.wait_for(self.srv.speak(self.srv.AGENTS["alpha"], "group", "light", "发图"), timeout=5))
+
+        self.assertEqual(reply, "把刚才做好的看板图发出来啦")
+        fake_list.assert_not_called()
+        fake_exec.assert_not_called()
+        rows = self.srv.recent("group", 5)
+        self.assertTrue(any(f"[图片:{sha}]" in r["text"] for r in rows))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -330,7 +330,10 @@ function initGlobalEvents() {
   $('noticeGo').onclick = async () => { await switchView('console', { tab: 'members' }); quickDialog(); };
   $('noticeDemo').onclick = async () => { try { await api('/api/admin/quick', { provider: 'mock' }); } catch {} };
 
-  $('fmClose').onclick = () => $('fileModal').classList.add('hidden');
+  $('fmClose').onclick = () => {
+    $('fileModal').classList.add('hidden');
+    if ($('fmBody')) $('fmBody').innerHTML = '';
+  };
   document.addEventListener('click', e => {
     if (!e.target.closest('#residentPopover') && !e.target.closest('[data-res]')) hideResidentPopover();
     const copyBtn = e.target.closest('[data-copy-code]');
