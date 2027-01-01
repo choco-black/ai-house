@@ -1504,6 +1504,19 @@ def _strip_xml_text(raw: str) -> str:
 
 
 # ---- book providers ----
+_WIKISOURCE_NOISE_RE = re.compile(
+    r"(?:判决书|判決書|裁定书|裁定書|决定书|決定書|民事判决|刑事判决|行政判决|公诉书|起诉书)"
+)
+_WIKISOURCE_LEGAL_QUERY_RE = re.compile(r"(?:判决|判決|裁定|起诉|公诉|决定书|決定書|法院)")
+
+
+def _filter_wikisource_hits(hits: list[dict], query: str, lang: str) -> list[dict]:
+    if lang != "zh" or _WIKISOURCE_LEGAL_QUERY_RE.search(query or ""):
+        return hits
+    clean = [h for h in hits if not _WIKISOURCE_NOISE_RE.search(str(h.get("title") or ""))]
+    return clean or hits
+
+
 async def _prov_wikisource(client, query: str, lang: str, max_chars: int = 360) -> list[dict]:
     base = f"https://{lang}.wikisource.org"
     r = await client.get(
@@ -1512,7 +1525,7 @@ async def _prov_wikisource(client, query: str, lang: str, max_chars: int = 360) 
             "action": "query",
             "list": "search",
             "srsearch": query,
-            "srlimit": 3,
+            "srlimit": 10 if lang == "zh" else 3,
             "format": "json",
             "utf8": 1,
         },
@@ -1522,6 +1535,7 @@ async def _prov_wikisource(client, query: str, lang: str, max_chars: int = 360) 
     hits = ((r.json().get("query") or {}).get("search") or [])
     if not hits:
         return []
+    hits = _filter_wikisource_hits(hits, query, lang)
     items = []
     for h in hits[:3]:
         title = str(h.get("title") or "").strip()
@@ -2513,7 +2527,7 @@ async def shelve_wikisource_book(
                         "action": "query",
                         "list": "search",
                         "srsearch": clean_q,
-                        "srlimit": 3,
+                        "srlimit": 10 if lang == "zh" else 3,
                         "format": "json",
                         "utf8": 1,
                     },
@@ -2523,6 +2537,7 @@ async def shelve_wikisource_book(
                 hits = ((r1.json().get("query") or {}).get("search") or [])
                 if not hits:
                     continue
+                hits = _filter_wikisource_hits(hits, clean_q, lang)
                 top_title = str(hits[0].get("title") or "").strip()
                 if not top_title:
                     continue

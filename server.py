@@ -2030,6 +2030,21 @@ async def gen_gemini_api(route, model, prompt, tier, topic):
     return text
 
 
+def _format_opencode_error(err_obj):
+    """Extract a readable message from OpenCode JSON error events."""
+    if isinstance(err_obj, dict):
+        data = err_obj.get("data")
+        msg = (data.get("message") if isinstance(data, dict) else None) or err_obj.get("message")
+        if not msg and isinstance(err_obj.get("error"), (dict, str)):
+            return _format_opencode_error(err_obj["error"])
+        label = err_obj.get("name") or err_obj.get("type") or ""
+        if msg:
+            text = f"{label}: {msg}" if label and str(label).lower() not in ("error", "unknown") else str(msg)
+            return text.strip()[:320]
+        return json.dumps(err_obj, ensure_ascii=False)[:320]
+    return str(err_obj or "unknown opencode error").strip()[:320]
+
+
 async def gen_opencode_cli(route, model, prompt, tier, topic):
     """OpenCode CLI (`opencode run --standalone --archived --format json`)."""
     is_work = route.get("_mode") == "work" and bool(route.get("_workdir"))
@@ -2066,13 +2081,12 @@ async def gen_opencode_cli(route, model, prompt, tier, topic):
         elif isinstance(obj.get("text"), str) and obj.get("type") in (None, "text", "message"):
             texts.append(obj["text"])
         elif obj.get("type") == "error":
-            err = obj.get("error")
-            raise RuntimeError(str(err or obj)[:240])
+            raise RuntimeError(_format_opencode_error(obj.get("error") or obj))
     if texts:
         return "".join(texts).strip()
     if (out or "").strip() and not (out or "").lstrip().startswith("{"):
         return out.strip()
-    raise RuntimeError("opencode 的输出里没找到回复：" + (out or "").strip()[-240:])
+    raise RuntimeError("opencode 的输出里没找到回复：" + (out or "").strip()[-320:])
 
 
 PROVIDERS = {"mock": gen_mock, "api": gen_api, "anthropic_api": gen_anthropic_api, "gemini_api": gen_gemini_api,
@@ -3628,7 +3642,9 @@ async def write_diary(aid, day):
         ch_token = CURRENT_CHANNEL.set(f"diary:{aid}")
         try:
             slots = agent.get("slots") if isinstance(agent.get("slots"), dict) else {}
-            diary_agent = resolve_slot_agent(agent, "diary")
+            diary_agent = dict(resolve_slot_agent(agent, "diary"))
+            if int(diary_agent.get("max_tokens") or 2000) < 4096:
+                diary_agent["max_tokens"] = 4096
             diary_tier = "strong" if slots.get("diary") and "reasoning" in route_capabilities(diary_agent) else "light"
             raw = clean(agent, await generate(diary_agent, prompt, diary_tier, "")).strip()
         finally:

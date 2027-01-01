@@ -540,10 +540,11 @@ def add_note(author, text, ttl=None):
     S.db.execute("INSERT INTO notes(author,text,ts,expires,status) VALUES(?,?,?,?, 'up')",
                  (author, text, now, note_expiry(author, text, now, ttl)))
     S.db.commit()
-    log("note", [] if author == "user" else [author], f"{who(author)}在冰箱门上贴了张便签：{text}")
+    board = "冰箱门" if life_sim_enabled("meals") else "公告板"
+    log("note", [] if author == "user" else [author], f"{who(author)}在{board}上贴了张便签：{text}")
     crowded = S.db.execute("SELECT id FROM notes WHERE status='up' ORDER BY id DESC LIMIT -1 OFFSET ?", (NOTE_MAX,)).fetchall()
     for r in crowded:  # the door is full: the oldest one falls off, and its author still gets told
-        take_down(r["id"], "", "门上贴满了，被挤了下来", "crowded", quiet=True)
+        take_down(r["id"], "", f"{'门' if life_sim_enabled('meals') else '公告板'}上贴满了，被挤了下来", "crowded", quiet=True)
 
 
 def take_down(note_id, by, reason="", status="done", quiet=False):
@@ -612,8 +613,9 @@ def expire_notes():
     for r in stale:
         take_down(r["id"], by, "过期了", "expired", quiet=True)
         texts.append(f"「{r['text']}」")
+    board = "冰箱门" if life_sim_enabled("meals") else "公告板"
     log("note", [by] + [r["author"] for r in stale if r["author"] in S.AGENTS and r["author"] != by],
-        f"{S.AGENTS[by]['name']}把冰箱门上过期的便签撕了：{'、'.join(texts[:4])}" + (f"等 {len(texts)} 张。" if len(texts) > 4 else "。"))
+        f"{S.AGENTS[by]['name']}把{board}上过期的便签撕了：{'、'.join(texts[:4])}" + (f"等 {len(texts)} 张。" if len(texts) > 4 else "。"))
 
 
 def resolve_by_shopping(shoppers, bought):
@@ -693,7 +695,8 @@ def brief():
     out += paper_text() if board is None else news_text(board)
     stuck = notes()[-8:]
     if stuck:
-        out += ("\n冰箱门上贴着的便签（办完了、过时了，或者贴给你的事你做到了，就撕下来）：\n"
+        board = "冰箱门" if life_sim_enabled("meals") else "公告板"
+        out += (f"\n{board}上贴着的便签（办完了、过时了，或者贴给你的事你做到了，就撕下来）：\n"
                 + "\n".join(note_line(n) for n in stuck))
     return out
 
