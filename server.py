@@ -3225,7 +3225,11 @@ async def lookup_wiki_for_resident(aid, query, *, trigger="chat"):
         return {"ok": False, "query": str(query or "").strip()[:120], "error": "维基接口未开启"}
     day = diary_day()
     limit = int(wiki_cfg.get("daily_limit", 20))
-    if habitat.count_wiki_today(aid, day, DATA_DIR) >= limit:
+    allowed, _used, _limit = habitat.reserve_daily_quota(
+        aid, day, "wiki", limit, DATA_DIR,
+        baseline_count=habitat.count_wiki_today(aid, day, DATA_DIR),
+    )
+    if not allowed:
         return {"ok": False, "query": str(query or "").strip()[:120], "error": f"今日维基查询次数已达上限（{limit}次）"}
     res = await habitat.fetch_wiki_summary(query, cfg=wiki_cfg)
     habitat.record_wiki_lookup(aid, day, query, res, DATA_DIR, trigger=trigger)
@@ -3315,7 +3319,11 @@ async def lookup_discovery_for_resident(aid, category, query, *, trigger="chat")
         return {"ok": False, "category": category, "query": str(query or "").strip()[:120], "error": "探索渠道未开启"}
     day = diary_day()
     limit = int(disc_cfg.get("daily_limit", 24))
-    if habitat.count_discovery_today(aid, day, DATA_DIR) >= limit:
+    allowed, _used, _limit = habitat.reserve_daily_quota(
+        aid, day, "discovery", limit, DATA_DIR,
+        baseline_count=habitat.count_discovery_today(aid, day, DATA_DIR),
+    )
+    if not allowed:
         return {"ok": False, "category": category, "query": str(query or "").strip()[:120], "error": f"今日探索查询次数已达上限（{limit}次）"}
     res = await habitat.run_discovery(
         category,
@@ -3420,7 +3428,11 @@ async def lookup_remote_for_resident(aid, kind, query, *, trigger="chat"):
         return {"ok": False, "mode": kind, "url": str(query or "")[:200], "error": "远程工作节点未开启"}, None
     day = diary_day()
     limit = int(cfg.get("daily_limit", 12) or 12)
-    if habitat.count_discovery_today(aid, day, DATA_DIR, category=kind) >= limit:
+    allowed, _used, _limit = habitat.reserve_daily_quota(
+        aid, day, f"remote:{kind}", limit, DATA_DIR,
+        baseline_count=habitat.count_discovery_today(aid, day, DATA_DIR, category=kind),
+    )
+    if not allowed:
         return {"ok": False, "mode": kind, "url": str(query or "")[:200], "error": f"今日远程{('网页' if kind == 'webpage' else '视频画面')}次数已达上限（{limit}次）"}, None
     async with remote_semaphore():
         if kind == "webpage":
@@ -3457,37 +3469,78 @@ async def remote_impulse(aid, kind, query):
     return res
 
 
-async def lookup_workshop_for_resident(aid, task, *, trigger="chat", channel="", hold_lock=False):
-    """Safe wrapper for chat/impulse calls into run_workshop_task()."""
+async def lookup_workshop_for_resident(aid, task, *, trigger="chat", channel="", hold_lock=False, publish=None):
+    """Safe wrapper for chat/impulse calls into run_workshop_task().
+
+    Autonomous impulses default to private workspace (publish=False) so residents
+    only publish to commons/projects/ when explicitly requested or enabled.
+    """
+    allow_publish = (trigger == "chat") if publish is None else bool(publish)
     try:
-        return await run_workshop_task(aid, task, publish=True, show_desktop=False, trigger=trigger, channel=channel, hold_lock=hold_lock)
+        return await run_workshop_task(aid, task, publish=allow_publish, show_desktop=False, trigger=trigger, channel=channel, hold_lock=hold_lock)
     except Exception as exc:
         return {"ok": False, "status": "FAILED", "agent": aid, "error": str(exc)[:300]}, None
 
 
 def latest_workshop_result(aid, query=""):
-    """Fetch the resident's latest completed workshop record & preview image without waking Instabox."""
-    rows = habitat.list_discovery_history(aid, DATA_DIR, limit=25)
-    ok_ws = [r for r in rows if r.get("category") == "workshop" and r.get("ok")]
-    if not ok_ws:
+    """Fetch a matching completed workshop project & preview image without waking Instabox."""
+    projects = habitat.list_workshop_projects(aid, DATA_DIR, limit=200)
+    disc_rows = habitat.list_discovery_history(aid, DATA_DIR, limit=500, category="workshop")
+    merged = []
+    seen = set()
+    for p in projects:
+        if not p.get("ok"):
+            continue
+        key = (str(p.get("day") or ""), str(p.get("query") or ""), str(p.get("image_sha") or ""))
+        if key not in seen:
+            seen.add(key)
+            merged.append(p)
+    for r in disc_rows:
+        if not r.get("ok"):
+            continue
+        key = (str(r.get("day") or ""), str(r.get("query") or ""), str(r.get("image_sha") or ""))
+        if key not in seen:
+            seen.add(key)
+            merged.append(r)
+    merged.sort(key=lambda x: float(x.get("ts") or 0), reverse=True)
+    if not merged:
         return {"ok": False, "error": "你还没有已完成的远程工坊作品，可以先用 [进工坊 任务描述] 做一个。"}, None
     q = str(query or "").strip().lower()
-    picked = ok_ws[0]
     if q:
-        for r in ok_ws:
-            if q in str(r.get("query") or "").lower() or q in str(r.get("snippet") or "").lower():
+        picked = None
+        for r in merged:
+            hay = " ".join([
+                str(r.get("query") or ""),
+                str(r.get("title") or ""),
+                str(r.get("project_slug") or ""),
+                str(r.get("project_name") or ""),
+                str(r.get("summary") or r.get("snippet") or ""),
+                " ".join(str(x) for x in (r.get("published_files") or [])),
+            ]).lower()
+            if q in hay:
                 picked = r
                 break
+        if picked is None:
+            return {"ok": False, "error": f"没有找到和「{query}」匹配的已完成工坊作品。"}, None
+    else:
+        picked = merged[0]
     sha = str(picked.get("image_sha") or "").strip()
     img_p = image_path(sha) if sha and image_path(sha).is_file() else None
-    prefix = f"{habitat.safe_id(aid)}/"
-    proj_files = [p for p in habitat.list_commons_sub_files("projects", DATA_DIR, limit=80) if p.startswith(prefix)]
+    existing_proj = set(habitat.list_commons_sub_files("projects", DATA_DIR, limit=400))
+    proj_files = []
+    if isinstance(picked.get("published_files"), list) and picked["published_files"]:
+        proj_files = [p for p in picked["published_files"] if p in existing_proj][:8]
+    elif picked.get("project_slug") or picked.get("project_name"):
+        slug = habitat.safe_id(str(picked.get("project_slug") or picked.get("project_name")))
+        slug_prefix = f"{habitat.safe_id(aid)}/{slug}/"
+        proj_files = [p for p in sorted(existing_proj) if p.startswith(slug_prefix)][:8]
     return {
         "ok": True,
         "query": str(picked.get("query") or ""),
+        "title": str(picked.get("title") or picked.get("project_slug") or picked.get("query") or ""),
         "day": str(picked.get("day") or ""),
         "image_sha": sha if img_p else "",
-        "published_files": proj_files[:8],
+        "published_files": proj_files,
     }, img_p
 
 
@@ -3750,24 +3803,25 @@ async def run_work_task(aid, task, *, web=False):
         + "完成后用简短中文总结你做了什么、改了或生成了哪些文件。"
     )
     await emit_work_status(aid, "QUEUED", task)
-    async with work_semaphore():
-        async with locks.setdefault(aid, asyncio.Lock()):
-            state = habitat.load_state(aid, DATA_DIR, agent)
-            state["status"] = "WORKING"
-            state["interruptible"] = False
-            state["current_goal"] = str(task).strip()[:200]
-            habitat.save_state(aid, state, DATA_DIR)
-            await emit_work_status(aid, "RUNNING", task)
-            await emit_activity(aid, "work", task)
-            before_snap = habitat.snapshot_workspace(aid, DATA_DIR)
+    async with locks.setdefault(aid, asyncio.Lock()):
+        async with work_semaphore():
             text = ""
             err_msg = ""
             status = "FAILED"
             ok = False
             changed_files = []
             diff = {"created": [], "modified": [], "deleted": []}
-            ch_token = CURRENT_CHANNEL.set(f"work:{aid}")
+            ch_token = None
             try:
+                state = habitat.load_state(aid, DATA_DIR, agent)
+                state["status"] = "WORKING"
+                state["interruptible"] = False
+                state["current_goal"] = str(task).strip()[:200]
+                habitat.save_state(aid, state, DATA_DIR)
+                await emit_work_status(aid, "RUNNING", task)
+                await emit_activity(aid, "work", task)
+                before_snap = habitat.snapshot_workspace(aid, DATA_DIR)
+                ch_token = CURRENT_CHANNEL.set(f"work:{aid}")
                 try:
                     text = (await generate(work_agent, prompt, "strong", task, web=web) or "").strip()
                 except Exception as exc:
@@ -3805,7 +3859,8 @@ async def run_work_task(aid, task, *, web=False):
                     "quota": {"used": used, "limit": limit},
                 }
             finally:
-                CURRENT_CHANNEL.reset(ch_token)
+                if ch_token is not None:
+                    CURRENT_CHANNEL.reset(ch_token)
                 cur = habitat.load_state(aid, DATA_DIR, agent)
                 cur["status"] = "HOME"
                 cur["interruptible"] = True
@@ -3813,8 +3868,11 @@ async def run_work_task(aid, task, *, web=False):
                 cur["last_work_status"] = status
                 cur["current_goal"] = ""
                 habitat.save_state(aid, cur, DATA_DIR)
-                await emit_activity(aid, "")
-                await emit_work_status(aid, status, task, changed_files=changed_files, error=err_msg)
+                try:
+                    await emit_activity(aid, "")
+                    await emit_work_status(aid, status, task, changed_files=changed_files, error=err_msg)
+                except BaseException:
+                    pass
 
 
 async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, trigger="admin", channel="", hold_lock=True):
@@ -3832,9 +3890,12 @@ async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, tri
         raise ValueError("任务描述不能为空")
     day = diary_day()
     limit = max(1, int(cfg.get("workshop_daily_limit", 5) or 5))
-    used = habitat.count_discovery_today(aid, day, DATA_DIR, category="workshop")
-    if used >= limit:
-        raise RuntimeError(f"今日远程工坊次数已达上限（{used}/{limit}）")
+    allowed, reserved_used, limit = habitat.reserve_daily_quota(
+        aid, day, "workshop", limit, DATA_DIR,
+        baseline_count=habitat.count_discovery_today(aid, day, DATA_DIR, category="workshop"),
+    )
+    if not allowed:
+        raise RuntimeError(f"今日远程工坊次数已达上限（{reserved_used}/{limit}）")
 
     agent = AGENTS[aid]
     max_steps = max(1, min(6, int(cfg.get("workshop_max_steps", 4) or 4)))
@@ -3916,16 +3977,10 @@ async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, tri
 
     await emit_work_status(aid, "QUEUED", task_txt)
     async with AsyncExitStack() as stack:
-        await stack.enter_async_context(remote_semaphore())
+        # Enforce consistent lock order (resident lock -> remote semaphore) to prevent AB-BA deadlocks.
         if hold_lock:
             await stack.enter_async_context(locks.setdefault(aid, asyncio.Lock()))
-        state = habitat.load_state(aid, DATA_DIR, agent)
-        state["status"] = "WORKING"
-        state["interruptible"] = False
-        state["current_goal"] = f"[工坊] {task_txt[:180]}"
-        habitat.save_state(aid, state, DATA_DIR)
-        await emit_work_status(aid, "RUNNING", task_txt)
-        await emit_activity(aid, "workshop", task_txt, channel=channel)
+        await stack.enter_async_context(remote_semaphore())
 
         changed_set: list[str] = []
         step_logs: list[str] = []
@@ -3941,19 +3996,31 @@ async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, tri
         status = "FAILED"
         ok = False
         steps_done = 0
+        plan_done = False
         auto_pub_exts = (".html", ".htm", ".css", ".js", ".py", ".md", ".txt", ".json", ".svg", ".png", ".jpg", ".jpeg", ".webp")
-        ch_token = CURRENT_CHANNEL.set(f"workshop:{aid}")
+        ch_token = None
         try:
+            state = habitat.load_state(aid, DATA_DIR, agent)
+            state["status"] = "WORKING"
+            state["interruptible"] = False
+            state["current_goal"] = f"[工坊] {task_txt[:180]}"
+            habitat.save_state(aid, state, DATA_DIR)
+            await emit_work_status(aid, "RUNNING", task_txt)
+            await emit_activity(aid, "workshop", task_txt, channel=channel)
+            ch_token = CURRENT_CHANNEL.set(f"workshop:{aid}")
+
             init_res = await habitat.list_remote_workshop(aid, cfg, limit=60)
             if not init_res.get("ok"):
                 err_msg = str(init_res.get("error") or "无法连接远程工坊")
                 public_res = {
-                    "ok": False, "status": "FAILED", "agent": aid, "target": "workshop",
-                    "workspace": ws_path, "steps": 0, "summary": "", "changed_files": [],
-                    "published_files": [], "error": err_msg, "quota": {"used": used, "limit": limit},
+                    "ok": False, "status": "FAILED", "execution_status": "FAILED", "agent": aid, "target": "workshop",
+                    "workspace": ws_path, "steps": 0, "summary": "", "changed_files": [], "artifacts": [],
+                    "published_files": [], "visibility": "private", "error": err_msg, "errors": [err_msg],
+                    "quota": {"used": reserved_used, "limit": limit},
                 }
                 habitat.record_work_log(aid, day, f"[远程工坊] {task_txt}", err_msg, DATA_DIR, status="FAILED")
                 habitat.record_discovery_log(aid, day, "workshop", task_txt, public_res, DATA_DIR, trigger=trigger)
+                habitat.record_workshop_project(aid, day, task_txt, public_res, DATA_DIR)
                 return public_res, None
             ws_path = str(init_res.get("workspace") or ws_path)
             ws_files = list(init_res.get("files") or [])
@@ -3962,7 +4029,11 @@ async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, tri
                 steps_done = step
                 file_lines = "\n".join(f"- {f.get('path')} ({f.get('size')} B)" for f in ws_files[:30]) or "（目录目前是空的）"
                 hist_txt = "\n".join(step_logs[-4:]) if step_logs else "（这是第 1 步）"
-                pub_hint = "完成时请把主要成品文件列入 publish 数组以便同步到公共项目区 commons/projects/。" if publish else "如无特别需要，publish 可留空。"
+                pub_hint = (
+                    "完成时请把主要成品文件列入 publish 数组以便同步到公共项目区 commons/projects/。"
+                    if publish else
+                    "本次任务为私人制作（禁止发布到公共项目区），publish 必须留空 []。"
+                )
                 prompt = (
                     persona_of(agent)
                     + f"\n\n【二档远程工坊任务 · 第 {step}/{max_steps} 步】\n"
@@ -3999,7 +4070,7 @@ async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, tri
                 if plan.get("summary"):
                     final_summary = plan["summary"]
 
-                has_work = bool(plan["writes"] or plan["commands"] or plan["preview"] or plan["publish"])
+                has_work = bool(plan["writes"] or plan["commands"] or plan["preview"] or (publish and plan["publish"]))
                 if not has_work:
                     if plan.get("truncated_json") or (plan.get("parse_fallback") and not changed_set and not plan.get("summary")):
                         step_logs.append(f"Step {step}: 模型输出未能解析为完整工坊 JSON（可能被截断）")
@@ -4008,11 +4079,13 @@ async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, tri
                         err_msg = "模型输出未形成合法完整的工坊规划 JSON"
                         break
                     if plan["done"] or plan.get("parse_fallback"):
+                        plan_done = bool(plan["done"])
                         break
                     step_logs.append(f"Step {step}: 未返回 writes/commands，结束。")
                     break
 
-                exec_pub = list(plan["publish"])
+                # Hard-enforce publish=False regardless of what the model emits in JSON
+                exec_pub = list(plan["publish"]) if publish else []
                 exec_res = await habitat.exec_remote_workshop(
                     aid,
                     {
@@ -4038,7 +4111,7 @@ async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, tri
                     preview_path = str(exec_res.get("preview_path") or "")
                 if exec_res.get("desktop_opened"):
                     desktop_opened = True
-                if exec_res.get("synced_files"):
+                if publish and exec_res.get("synced_files"):
                     synced_raw = list(exec_res["synced_files"])
 
                 # Build compact feedback for the next step
@@ -4058,9 +4131,10 @@ async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, tri
                 )
 
                 if plan["done"]:
+                    plan_done = True
                     break
 
-            # If user asked to publish but model didn't fill publish list, sync up to 4 newest small artifacts
+            # If caller allowed publishing and model didn't fill publish list, sync up to 4 newest small artifacts
             if publish and not synced_raw and changed_set:
                 auto_pub = [f for f in changed_set if f.lower().endswith(auto_pub_exts)][:4]
                 if auto_pub:
@@ -4074,7 +4148,7 @@ async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, tri
 
             sha, img_p = save_remote_capture(preview_b64) if preview_b64 else ("", None)
             published_files: list[str] = []
-            if synced_raw:
+            if publish and synced_raw:
                 try:
                     published_files = habitat.save_workshop_project_files(aid, project_slug, synced_raw, DATA_DIR)
                     if published_files:
@@ -4082,32 +4156,43 @@ async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, tri
                 except Exception as exc:
                     print(f"[{aid}] workshop publish:", str(exc)[:160])
 
-            if changed_set or published_files:
+            if err_msg:
+                status = "PARTIAL" if (changed_set or published_files) else "FAILED"
+                ok = False
+            elif not plan_done and (changed_set or published_files):
+                status, ok = "PARTIAL", False
+                err_msg = f"达到最大步数上限（{max_steps}步）尚未标记完成，已保留中间产物"
+            elif changed_set or published_files:
                 status, ok = "COMPLETED", True
-                err_msg = ""
-            elif final_summary and not err_msg:
+            elif final_summary:
                 status, ok = "REPLIED", True
             else:
                 status, ok = "FAILED", False
-                err_msg = err_msg or "工坊未产生文件改动或总结"
+                err_msg = "工坊未产生文件改动或总结"
 
+            visibility = "house_public" if (publish and published_files) else "private"
             public_res = {
                 "ok": ok,
                 "status": status,
+                "execution_status": status,
                 "agent": aid,
                 "target": "workshop",
+                "project_name": project_slug,
                 "workspace": ws_path,
                 "steps": steps_done,
                 "summary": final_summary or (step_logs[-1][:400] if step_logs else ""),
                 "changed_files": changed_set,
+                "artifacts": list(changed_set),
                 "published_files": published_files,
+                "visibility": visibility,
                 "preview_path": preview_path,
                 "desktop_opened": desktop_opened,
                 "image_sha": sha,
                 "image_url": f"/img/{sha}.jpg" if sha else "",
                 "error": err_msg,
+                "errors": [err_msg] if err_msg else [],
                 "sources": ["instabox-workshop"],
-                "quota": {"used": used + 1, "limit": limit},
+                "quota": {"used": reserved_used, "limit": limit},
             }
             habitat.record_work_log(
                 aid,
@@ -4119,11 +4204,16 @@ async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, tri
                 changed_files=published_files or changed_set,
             )
             habitat.record_discovery_log(aid, day, "workshop", task_txt, public_res, DATA_DIR, trigger=trigger, image_sha=sha)
+            habitat.record_workshop_project(aid, day, task_txt, public_res, DATA_DIR)
             if world.enabled() and ok:
-                world.log("work", [aid], f"{agent['name']}去远程工坊做了点东西：{task_txt[:28]}")
+                if publish and published_files:
+                    world.log("work", [aid], f"{agent['name']}在远程工坊完成了新作品并放进公共项目区。")
+                else:
+                    world.log("work", [aid], f"{agent['name']}去远程工坊忙了一会儿。")
             return public_res, img_p
         finally:
-            CURRENT_CHANNEL.reset(ch_token)
+            if ch_token is not None:
+                CURRENT_CHANNEL.reset(ch_token)
             cur = habitat.load_state(aid, DATA_DIR, agent)
             cur["status"] = "HOME"
             cur["interruptible"] = True
@@ -4131,8 +4221,11 @@ async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, tri
             cur["last_work_status"] = status
             cur["current_goal"] = ""
             habitat.save_state(aid, cur, DATA_DIR)
-            await emit_activity(aid, "")
-            await emit_work_status(aid, status, task_txt, changed_files=changed_set, error=err_msg)
+            try:
+                await emit_activity(aid, "")
+                await emit_work_status(aid, status, task_txt, changed_files=changed_set, error=err_msg)
+            except BaseException:
+                pass
 
 
 async def write_diary(aid, day):
@@ -4140,7 +4233,9 @@ async def write_diary(aid, day):
     chans = agent_channels(aid)
     rows = db.execute(f"SELECT channel, sender, text, ts FROM messages WHERE channel IN ({','.join('?' * len(chans))}) "
                       "AND tier NOT IN ('error','news') AND ts>=? AND ts<? ORDER BY id", chans + [start, start + 86400]).fetchall()
-    if not any(r["sender"] == aid for r in rows):  # a day it said nothing gets no entry
+    has_chat = any(r["sender"] == aid for r in rows)
+    daily_acts = habitat.collect_daily_activities(aid, day, DATA_DIR) if CFG.get("habitat", {}).get("enabled", True) is not False else []
+    if not has_chat and not daily_acts:  # a day with neither speech nor recorded activity gets no entry
         return kv_set(f"diary:{aid}:{day}", "skipped")
     tz, lines, last = house_now().tzinfo, [], None
     for r in rows:
@@ -4148,8 +4243,13 @@ async def write_diary(aid, day):
             last = r["channel"]
             lines.append(f"《{chat_title(last, aid)}》")
         lines.append(f"[{datetime.fromtimestamp(r['ts'], tz).strftime('%H:%M')}] {speaker(r['sender'])}: {IMAGE_RX.sub('（图片）', r['text'])[:160]}")
+    sections = []
+    if lines:
+        sections.append("今天手机上的聊天：\n" + "\n".join(lines)[-9000:])
+    if daily_acts:
+        sections.append("你今天自己做过的事（阅读 / 检索 / 工坊 / 工作）：\n" + "\n".join(daily_acts)[:3500])
     agent = AGENTS[aid]
-    prompt = (persona_of(agent) + "\n\n" + world_prompt() + f"\n\n今天是 {day}。下面是你今天手机上所有的聊天：\n" + "\n".join(lines)[-9000:]
+    prompt = (persona_of(agent) + "\n\n" + world_prompt() + f"\n\n今天是 {day}。下面是今天的实际记录：\n\n" + "\n\n".join(sections)
               + "\n\n睡前写今天的日记。第一人称，80 到 220 字（不要只敷衍一两个字），像真的日记：记具体发生的事、和谁说了什么、"
               "你当时的心情、没说出口的想法、明天想做的事。只写上面真的发生过的，不要编造。\n"
               "日记写完后另起几行：今天之后你对家里谁（或群主）的看法有了变化，就各写一行“对某人：一句话”，没有就不写；"
@@ -4433,6 +4533,10 @@ async def life_loop():
 async def lifespan(_app):
     ensure_ai_group()
     ensure_habitat_all()
+    if CFG.get("habitat", {}).get("enabled", True) is not False:
+        recovered = habitat.recover_stale_work_states(DATA_DIR, list(AGENTS.keys()))
+        if recovered:
+            print("[habitat] recovered stale WORKING states:", ", ".join(recovered))
     refresh_house()
     task = asyncio.create_task(life_loop())
     yield
@@ -6316,6 +6420,14 @@ async def admin_member_save(request: Request):
             known.clear()
             known.update(member, **extra, **keep)
         else:
+            # Never let a brand-new resident inherit leftover private files from a previously removed ID
+            old_res_dir = habitat.resident_dir(aid, DATA_DIR)
+            if old_res_dir.exists():
+                pre_attic = DATA_DIR / "removed" / f"{aid}-preexisting-{int(time.time())}"
+                pre_attic.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(old_res_dir), str(pre_attic / "resident"))
+            db.execute("DELETE FROM kv WHERE k=?", (f"feed:{aid}",))
+            db.commit()
             if body.get("welcome", True):
                 member["welcome"] = True  # she moves in: a hello in the group, a note on the fridge, a welcome dinner
             if slots_in:
@@ -6356,10 +6468,12 @@ async def admin_member_remove(aid: str, request: Request):
                 if dest.exists():
                     dest = attic / f"{src.parent.name}-{src.name}"
                 shutil.move(str(src), str(dest))
-        active_persona = habitat.resident_dir(aid, DATA_DIR) / "persona.md"
-        if active_persona.is_file():
+        res_dir = habitat.resident_dir(aid, DATA_DIR)
+        if res_dir.exists():
             attic.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(active_persona), str(attic / "active_persona.md"))
+            shutil.move(str(res_dir), str(attic / "resident"))
+        db.execute("DELETE FROM kv WHERE k=?", (f"feed:{aid}",))
+        db.commit()
         if world.enabled():
             world.log("act", [], f"{known['name']}收拾好行李，搬出了小屋。")
         save_config()
@@ -6892,7 +7006,17 @@ async def admin_feeds_refresh(request: Request):
 @app.get("/api/admin/backup")
 async def admin_backup(request: Request):
     require_user(request)
-    blob = await asyncio.to_thread(habitat.build_backup_zip, DATA_DIR, ROOT, CONFIG_PATH, DATA_DIR / "chat.db")
+    blob, report = await asyncio.to_thread(
+        habitat.build_backup_zip_with_report,
+        DATA_DIR,
+        ROOT,
+        CONFIG_PATH,
+        DATA_DIR / "chat.db",
+        remote_worker_cfg=remote_worker_cfg(),
+    )
+    skipped = report.get("skipped_files") or []
+    if skipped:
+        print(f"[backup] skipped {len(skipped)} file(s):", ", ".join(x.get("path", "") for x in skipped[:10]))
     stamp = house_now().strftime("%Y%m%d-%H%M")
     return Response(
         content=blob,
@@ -6900,6 +7024,7 @@ async def admin_backup(request: Request):
         headers={
             "Content-Disposition": f'attachment; filename="ai-house-backup-{stamp}.zip"',
             "Cache-Control": "no-store",
+            "X-Backup-Skipped": str(len(skipped)),
         },
     )
 

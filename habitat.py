@@ -9,9 +9,13 @@ import html as _html
 import json
 import os
 import re
+import threading
 import time
+import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+_QUOTA_LOCK = threading.Lock()
 
 SENSITIVE_ENV_PREFIXES = (
     "ANTHROPIC_",
@@ -78,6 +82,7 @@ def ensure_commons(data_dir: Path) -> Path:
 def default_state(aid: str, agent: dict | None = None) -> dict:
     return {
         "id": aid,
+        "resident_uid": f"{safe_id(aid)}-{uuid.uuid4().hex[:8]}",
         "status": "HOME",
         "interruptible": True,
         "next_wakeup": 0,
@@ -278,16 +283,65 @@ def check_and_reserve_work_quota(
         (agent or {}).get("work_max_daily")
         or (cfg or {}).get("habitat", {}).get("work_max_daily", 3)
     )
-    state = load_state(aid, data_dir, agent)
-    if state.get("work_day") != day:
-        state["work_day"] = day
-        state["work_calls_today"] = 0
-    used = int(state.get("work_calls_today", 0))
-    if used >= limit:
-        return False, used, limit
-    state["work_calls_today"] = used + 1
-    save_state(aid, state, data_dir)
-    return True, used + 1, limit
+    with _QUOTA_LOCK:
+        state = load_state(aid, data_dir, agent)
+        if state.get("work_day") != day:
+            state["work_day"] = day
+            state["work_calls_today"] = 0
+        used = int(state.get("work_calls_today", 0))
+        if used >= limit:
+            return False, used, limit
+        state["work_calls_today"] = used + 1
+        save_state(aid, state, data_dir)
+        return True, used + 1, limit
+
+
+def reserve_daily_quota(
+    aid: str,
+    day: str,
+    bucket: str,
+    limit: int,
+    data_dir: Path,
+    *,
+    baseline_count: int = 0,
+) -> tuple[bool, int, int]:
+    """Atomically reserve one daily quota slot for a bucket (workshop, remote, discovery, wiki)."""
+    cap = max(0, int(limit))
+    with _QUOTA_LOCK:
+        state = load_state(aid, data_dir)
+        raw_quotas = state.get("daily_quotas")
+        day_map = dict(raw_quotas.get(day) or {}) if isinstance(raw_quotas, dict) and isinstance(raw_quotas.get(day), dict) else {}
+        stored = int(day_map.get(bucket, 0) or 0)
+        cur = max(stored, int(baseline_count or 0))
+        if cur >= cap:
+            if cur != stored or not isinstance(raw_quotas, dict) or set(raw_quotas.keys()) != {day}:
+                day_map[bucket] = cur
+                state["daily_quotas"] = {day: day_map}
+                save_state(aid, state, data_dir)
+            return False, cur, cap
+        day_map[bucket] = cur + 1
+        state["daily_quotas"] = {day: day_map}
+        save_state(aid, state, data_dir)
+        return True, cur + 1, cap
+
+
+def recover_stale_work_states(data_dir: Path, agent_ids: list[str]) -> list[str]:
+    """Reset any resident stuck in WORKING (e.g. after a hard restart) back to HOME."""
+    recovered: list[str] = []
+    for aid in agent_ids:
+        path = resident_dir(aid, data_dir) / "state.json"
+        if not path.is_file():
+            continue
+        state = load_state(aid, data_dir)
+        if state.get("status") == "WORKING":
+            state["status"] = "HOME"
+            state["interruptible"] = True
+            state["last_goal"] = state.get("current_goal", "") or state.get("last_goal", "")
+            state["last_work_status"] = "INTERRUPTED"
+            state["current_goal"] = ""
+            save_state(aid, state, data_dir)
+            recovered.append(aid)
+    return recovered
 
 
 def list_workspace_files(aid: str, data_dir: Path, limit: int = 20) -> list[str]:
@@ -2656,6 +2710,16 @@ def record_discovery_log(
         "snippet": str(first.get("snippet") or result.get("excerpt") or result.get("text") or result.get("error") or "")[:240],
         "shelved_file": str((shelved or {}).get("file") or ""),
     }
+    if result.get("status"):
+        rec["status"] = str(result.get("status"))
+    if result.get("project_name"):
+        rec["project_name"] = str(result.get("project_name"))[:64]
+    if isinstance(result.get("published_files"), list) and result["published_files"]:
+        rec["published_files"] = [str(x) for x in result["published_files"][:12]]
+    if isinstance(result.get("changed_files"), list) and result["changed_files"]:
+        rec["changed_files"] = [str(x) for x in result["changed_files"][:16]]
+    if result.get("visibility"):
+        rec["visibility"] = str(result.get("visibility"))
     sha = str(image_sha or result.get("image_sha") or "").strip()
     if sha:
         rec["image_sha"] = sha
@@ -2664,7 +2728,7 @@ def record_discovery_log(
     return path
 
 
-def list_discovery_history(aid: str, data_dir: Path, limit: int = 30) -> list[dict]:
+def list_discovery_history(aid: str, data_dir: Path, limit: int = 30, *, category: str = "") -> list[dict]:
     path = discovery_log_path(aid, data_dir)
     if not path.is_file():
         return []
@@ -2678,9 +2742,153 @@ def list_discovery_history(aid: str, data_dir: Path, limit: int = 30) -> list[di
         except ValueError:
             continue
         if isinstance(item, dict):
+            if category and item.get("category") != category:
+                continue
             entries.append(item)
     entries.reverse()
     return entries[: max(1, int(limit))]
+
+
+def workshop_projects_path(aid: str, data_dir: Path) -> Path:
+    return resident_dir(aid, data_dir) / "memory" / "projects.json"
+
+
+def record_workshop_project(aid: str, day: str, task: str, result: dict, data_dir: Path) -> dict:
+    """Persist a structured workshop project entry in memory/projects.json (newest first)."""
+    pub_files = [str(x) for x in (result.get("published_files") or [])[:12]]
+    changed_files = [str(x) for x in (result.get("changed_files") or [])[:20]]
+    slug = str(result.get("project_name") or "").strip()[:48]
+    entry = {
+        "project_id": f"proj-{int(time.time() * 1000)}-{uuid.uuid4().hex[:6]}",
+        "owner_id": safe_id(aid),
+        "day": str(day or ""),
+        "ts": time.time(),
+        "query": str(task or "").strip()[:160],
+        "title": str(slug or task or "").strip()[:120],
+        "project_slug": slug,
+        "ok": bool(result.get("ok")),
+        "status": str(result.get("status") or ""),
+        "visibility": str(result.get("visibility") or ("house_public" if pub_files else "private")),
+        "workspace": str(result.get("workspace") or ""),
+        "changed_files": changed_files,
+        "published_files": pub_files,
+        "image_sha": str(result.get("image_sha") or "").strip(),
+        "summary": str(result.get("summary") or "")[:400],
+        "error": str(result.get("error") or "")[:300],
+    }
+    path = workshop_projects_path(aid, data_dir)
+    existing: list[dict] = []
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(loaded, list):
+                existing = [x for x in loaded if isinstance(x, dict)]
+        except ValueError:
+            existing = []
+    items = [entry] + existing
+    _atomic_write_text(path, json.dumps(items[:200], ensure_ascii=False, indent=2) + "\n")
+    return entry
+
+
+def list_workshop_projects(aid: str, data_dir: Path, limit: int = 200) -> list[dict]:
+    path = workshop_projects_path(aid, data_dir)
+    if not path.is_file():
+        return []
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except ValueError:
+        return []
+    if not isinstance(loaded, list):
+        return []
+    return [x for x in loaded if isinstance(x, dict)][: max(1, int(limit))]
+
+
+def collect_daily_activities(aid: str, day: str, data_dir: Path, limit: int = 20) -> list[str]:
+    """Collect concise non-chat daily activities (work, reading, wiki, discovery) for diary prompts."""
+    lines: list[str] = []
+    mem_dir = resident_dir(aid, data_dir) / "memory"
+    if not mem_dir.is_dir():
+        return lines
+
+    work_path = mem_dir / f"work_{safe_id(day)}.md"
+    has_work_md = work_path.is_file()
+    if has_work_md:
+        try:
+            raw_work = work_path.read_text(encoding="utf-8", errors="replace")
+            for block in re.split(r"(?m)^##\s+", raw_work)[1:]:
+                blines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+                if not blines:
+                    continue
+                head = blines[0]
+                tail_parts = []
+                for ln in blines[1:]:
+                    if ln.startswith("改动文件："):
+                        tail_parts.append(ln[:100])
+                    else:
+                        tail_parts.append(ln[:120])
+                        break
+                summary = "；".join(tail_parts)
+                lines.append(f"- 工作/工坊：{head}" + (f"（{summary}）" if summary else ""))
+        except OSError:
+            pass
+
+    read_path = mem_dir / "reading_log.jsonl"
+    if read_path.is_file():
+        for raw_ln in read_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            raw_ln = raw_ln.strip()
+            if not raw_ln:
+                continue
+            try:
+                rec = json.loads(raw_ln)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and rec.get("day") == day and rec.get("ok"):
+                title = str(rec.get("title") or rec.get("book") or "").strip()
+                if title:
+                    lines.append(f"- 读书：读了《{title}》（进度 {int(rec.get('pct', 0))}%）")
+
+    wiki_p = wiki_log_path(aid, data_dir)
+    if wiki_p.is_file():
+        for raw_ln in wiki_p.read_text(encoding="utf-8", errors="replace").splitlines():
+            raw_ln = raw_ln.strip()
+            if not raw_ln:
+                continue
+            try:
+                rec = json.loads(raw_ln)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and rec.get("day") == day:
+                q = str(rec.get("title") or rec.get("query") or "").strip()
+                if q:
+                    ok_txt = "查到了" if rec.get("ok") else "没查到"
+                    lines.append(f"- 查维基：「{q[:50]}」（{ok_txt}）")
+
+    disc_p = discovery_log_path(aid, data_dir)
+    if disc_p.is_file():
+        for raw_ln in disc_p.read_text(encoding="utf-8", errors="replace").splitlines():
+            raw_ln = raw_ln.strip()
+            if not raw_ln:
+                continue
+            try:
+                rec = json.loads(raw_ln)
+            except ValueError:
+                continue
+            if not isinstance(rec, dict) or rec.get("day") != day:
+                continue
+            cat = str(rec.get("category") or "").strip()
+            if cat == "workshop" and has_work_md:
+                continue
+            label = str(rec.get("title") or rec.get("query") or "").strip()[:60]
+            if not label:
+                continue
+            status_txt = "成功" if rec.get("ok") else "失败"
+            if cat == "workshop":
+                st = str(rec.get("status") or "").strip()
+                if st:
+                    status_txt = st
+            lines.append(f"- {cat or '探索'}：{label}（{status_txt}）")
+
+    return lines[: max(1, int(limit))]
 
 
 # ---- public-domain Wikisource & Project Gutenberg auto-shelve ----
@@ -3394,8 +3602,15 @@ def read_commons_file(sub: str, rel_path: str, data_dir: Path, max_bytes: int = 
     return _read_safe_text_file(ensure_commons(data_dir) / clean_sub, rel_path, max_bytes=max_bytes)
 
 
-def build_backup_zip(data_dir: Path, root_dir: Path, config_path: Path, db_path: Path) -> bytes:
-    """Create a portable ZIP backup of memories/DB/config/personas while strictly excluding .env secrets."""
+def build_backup_zip_with_report(
+    data_dir: Path,
+    root_dir: Path,
+    config_path: Path,
+    db_path: Path,
+    *,
+    remote_worker_cfg: dict | None = None,
+) -> tuple[bytes, dict]:
+    """Create a portable ZIP backup plus a manifest detailing any skipped files and remote scope."""
     import io
     import sqlite3
     import tempfile
@@ -3406,6 +3621,8 @@ def build_backup_zip(data_dir: Path, root_dir: Path, config_path: Path, db_path:
     root_dir = Path(root_dir)
     config_path = Path(config_path)
     db_path = Path(db_path)
+    skipped_files: list[dict] = []
+    included_count = 0
 
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         db_name = db_path.name or "chat.db"
@@ -3420,6 +3637,7 @@ def build_backup_zip(data_dir: Path, root_dir: Path, config_path: Path, db_path:
                     dst.close()
                     src.close()
                 zf.write(snap_path, arcname=f"data/{db_name}")
+                included_count += 1
 
         if data_dir.is_dir():
             db_resolved = db_path.resolve() if db_path.exists() else None
@@ -3432,30 +3650,59 @@ def build_backup_zip(data_dir: Path, root_dir: Path, config_path: Path, db_path:
                     if low.endswith((".db-wal", ".db-shm", ".tmp")):
                         continue
                     full = Path(root) / name
+                    rel = full.relative_to(data_dir).as_posix()
                     if db_resolved is not None:
                         try:
                             if full.resolve() == db_resolved:
                                 continue
-                        except OSError:
+                        except OSError as exc:
+                            skipped_files.append({"path": rel, "error": str(exc)[:200]})
                             continue
                     if full.name == db_name and full.parent.resolve() == data_dir.resolve():
                         continue
-                    rel = full.relative_to(data_dir).as_posix()
                     try:
                         zf.write(full, arcname=f"data/{rel}")
-                    except OSError:
+                        included_count += 1
+                    except OSError as exc:
+                        skipped_files.append({"path": rel, "error": str(exc)[:200]})
                         continue
 
         if config_path.is_file():
-            zf.write(config_path, arcname="config.json")
+            try:
+                zf.write(config_path, arcname="config.json")
+                included_count += 1
+            except OSError as exc:
+                skipped_files.append({"path": "config.json", "error": str(exc)[:200]})
 
         personas_dir = root_dir / "personas"
         if personas_dir.is_dir():
             for p in sorted(personas_dir.glob("*.md")):
                 if p.is_file():
-                    zf.write(p, arcname=f"personas/{p.name}")
+                    rel_p = f"personas/{p.name}"
+                    try:
+                        zf.write(p, arcname=rel_p)
+                        included_count += 1
+                    except OSError as exc:
+                        skipped_files.append({"path": rel_p, "error": str(exc)[:200]})
 
-    return buf.getvalue()
+        rw = remote_worker_cfg if isinstance(remote_worker_cfg, dict) else {}
+        report = {
+            "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "included_count": included_count,
+            "skipped_files": skipped_files,
+            "remote_workspace_included": False,
+            "remote_workspace_root": resolve_workshop_root(rw) if rw.get("workshop_enabled") else "",
+            "note": "仅包含本机 DATA_DIR、config.json 与 personas/；远程 Instabox 工作区未打包在内，需单独备份或同步。",
+        }
+        zf.writestr("backup_manifest.json", json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+
+    return buf.getvalue(), report
+
+
+def build_backup_zip(data_dir: Path, root_dir: Path, config_path: Path, db_path: Path) -> bytes:
+    """Create a portable ZIP backup of memories/DB/config/personas while strictly excluding .env secrets."""
+    blob, _report = build_backup_zip_with_report(data_dir, root_dir, config_path, db_path)
+    return blob
 
 
 # ---------------------------------------------------------------- remote worker (Instabox)
@@ -4866,6 +5113,13 @@ def list_commons_sub_files(sub: str, data_dir: Path, limit: int = 80) -> list[st
 def format_workshop_for_prompt(task: str, result: dict, *, can_see_image: bool = False) -> str:
     if not result.get("ok"):
         reason = str(result.get("error") or "工坊执行失败")
+        if result.get("status") == "PARTIAL":
+            changed = result.get("changed_files") or []
+            files_note = f"已有中间文件保存：{'、'.join(str(x) for x in changed[:12])}。" if changed else ""
+            return (
+                f"（你刚去远程工坊尝试做「{task}」，但只做到一半就停了：{reason}。"
+                f"{files_note}如实说明还没完成，不要声称已经做好，也不要再写 [进工坊]。）"
+            )
         return f"（你刚去远程工坊尝试做「{task}」，但没成功：{reason}。可以直说卡住了，不要再写 [进工坊]。）"
     lines = [f"工坊目录：{result.get('workspace') or ''}", f"状态：{result.get('status') or 'COMPLETED'} · 执行 {result.get('steps', 1)} 步"]
     changed = result.get("changed_files") or []
