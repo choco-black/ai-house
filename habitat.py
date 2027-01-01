@@ -4104,15 +4104,20 @@ async def exec_remote_workshop(
     return await run_remote_worker_command("workshop_exec", job, eff_cfg, runner=runner)
 
 
-def _extract_json_object(raw_text: str) -> dict | None:
+WORKSHOP_PLAN_KEYS = frozenset({"writes", "commands", "preview", "publish", "done", "summary"})
+
+
+def _extract_json_object(raw_text: str, *, required_any_keys=None) -> dict | None:
+    def _matches(obj) -> bool:
+        return isinstance(obj, dict) and (not required_any_keys or any(k in obj for k in required_any_keys))
+
     txt = str(raw_text or "").strip()
     if not txt:
         return None
-    m_fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", txt, re.I | re.S)
-    if m_fence:
+    for m_fence in re.finditer(r"```(?:json)?\s*(\{.*?\})\s*```", txt, re.I | re.S):
         try:
             obj = json.loads(m_fence.group(1))
-            if isinstance(obj, dict):
+            if _matches(obj):
                 return obj
         except ValueError:
             pass
@@ -4141,17 +4146,25 @@ def _extract_json_object(raw_text: str) -> dict | None:
                 if depth == 0:
                     try:
                         obj = json.loads(txt[start:i + 1])
-                        if isinstance(obj, dict):
+                        if _matches(obj):
                             return obj
                     except ValueError:
                         break
+                    break
         start = txt.find("{", start + 1)
     return None
 
 
 def parse_workshop_plan(raw_text: str) -> dict:
-    obj = _extract_json_object(raw_text)
+    obj = _extract_json_object(raw_text, required_any_keys=WORKSHOP_PLAN_KEYS)
     if obj is None:
+        txt = str(raw_text or "").strip()
+        looks_like_json = bool(txt) and (
+            txt.lstrip().startswith("{")
+            or "```json" in txt.lower()
+            or '"writes"' in txt
+            or '"thought"' in txt
+        )
         return {
             "thought": "",
             "writes": [],
@@ -4160,8 +4173,9 @@ def parse_workshop_plan(raw_text: str) -> dict:
             "publish": [],
             "project_name": "",
             "done": True,
-            "summary": str(raw_text or "").strip()[:1200],
+            "summary": "" if looks_like_json else txt[:1200],
             "parse_fallback": True,
+            "truncated_json": looks_like_json,
         }
     writes = []
     for item in (obj.get("writes") or [])[:10]:
@@ -4179,6 +4193,7 @@ def parse_workshop_plan(raw_text: str) -> dict:
         "done": bool(obj.get("done", False)),
         "summary": str(obj.get("summary") or "").strip()[:1200],
         "parse_fallback": False,
+        "truncated_json": False,
     }
 
 

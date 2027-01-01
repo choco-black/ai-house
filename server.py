@@ -1392,6 +1392,13 @@ async def gen_api(route, model, prompt, tier, topic):
         if r.status_code == 400 and "max_tokens" in body and "max_completion_tokens" in r.text:
             body["max_completion_tokens"] = body.pop("max_tokens")  # newer OpenAI models take only this name
             r = await client.post(url, headers=headers, json=body)
+        if r.status_code in (400, 422) and eff_max_tokens > 8192 and re.search(
+            r"max_tokens|max_completion_tokens|context_length|range|limit", r.text, re.I
+        ):
+            tok_key = "max_completion_tokens" if "max_completion_tokens" in body else route.get("max_tokens_param", "max_tokens")
+            eff_max_tokens = min(8192, max(int(route.get("max_tokens", 6000) or 6000), 4096))
+            body[tok_key] = eff_max_tokens
+            r = await client.post(url, headers=headers, json=body)
         if r.status_code >= 400:
             if route.get("token_quota") and (
                 r.status_code == 402 or "AllocationQuota.FreeTierOnly" in r.text
@@ -1421,6 +1428,8 @@ async def gen_api(route, model, prompt, tier, topic):
         content = "".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
     if not str(content or "").strip() and finish_reason == "length":
         raise RuntimeError(f"输出达到 max_tokens({eff_max_tokens}) 上限（推理耗尽未产出正文）")
+    if finish_reason == "length" and route.get("_strict_complete"):
+        raise RuntimeError(f"输出达到 max_tokens({eff_max_tokens}) 上限被截断")
     return content
 
 
@@ -2497,7 +2506,7 @@ def resolve_slot_agent(agent, slot="chat"):
                 return _merge_route_onto_agent(agent, cand)
         chat_ref = resolve_route_ref(slots.get("chat"))
         return _merge_route_onto_agent(agent, chat_ref) if chat_ref else dict(agent)
-    if slot in ("think", "impulse", "diary", "vision"):
+    if slot in ("think", "impulse", "diary", "vision", "workshop"):
         slot_ref = resolve_route_ref(slots.get(slot))
         if slot_ref:
             return _merge_route_onto_agent(agent, slot_ref)
@@ -2646,7 +2655,17 @@ async def generate(agent, prompt, tier, topic, web=False, turn=None):
                 vis_routes = [{k: v for k, v in vis_slot.items() if k not in ROUTE_META_KEYS}, *vis_routes]
         if vis_routes:
             # spec 008: only this turn goes to a model that can see the picture
-            configured_routes = [*vis_routes, *[r for r in configured_routes if r.get("vision")]]
+            extra_vis = []
+            for r in configured_routes:
+                if r == {}:
+                    continue
+                if isinstance(r, dict) and r.get("vision"):
+                    extra_vis.append(r)
+                    continue
+                resolved_r = _resolve_override_route(agent, r)
+                if resolved_r is not None and can_vision(resolved_r):
+                    extra_vis.append(r)
+            configured_routes = [*vis_routes, *extra_vis]
     for override in configured_routes:
         route = _resolve_override_route(agent, override)
         if route is None:
@@ -2655,6 +2674,8 @@ async def generate(agent, prompt, tier, topic, web=False, turn=None):
             min_tok = int(agent["_min_max_tokens"])
             route["_min_max_tokens"] = max(int(route.get("_min_max_tokens") or 0), min_tok)
             route["max_tokens"] = max(int(route.get("max_tokens") or 0), min_tok)
+        if agent.get("_strict_complete"):
+            route["_strict_complete"] = True
         route["_web"] = web
         if web and not can_web(route):
             continue
@@ -3703,21 +3724,65 @@ async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, tri
     agent = AGENTS[aid]
     max_steps = max(1, min(6, int(cfg.get("workshop_max_steps", 4) or 4)))
     ws_root = habitat.resolve_workshop_root(cfg)
-    plan_agent = dict(resolve_slot_agent(agent, "think"))
+    slots = agent.get("slots") if isinstance(agent.get("slots"), dict) else {}
+    ws_slot_ref = slots.get("workshop")
+    think_ref = slots.get("think")
+    chat_ref = slots.get("chat")
+    ws_slot_resolved = resolve_route_ref(ws_slot_ref) if ws_slot_ref else None
+    think_resolved = resolve_route_ref(think_ref) if think_ref else None
+    chat_resolved = resolve_route_ref(chat_ref) if chat_ref else None
+    prefer_fast_api = bool(cfg.get("workshop_prefer_fast_api", True))
+
+    extra_fb_cands = []
+    if ws_slot_resolved:
+        plan_agent = dict(resolve_slot_agent(agent, "workshop"))
+        extra_fb_cands = [chat_ref, think_ref]
+    elif (
+        prefer_fast_api
+        and think_resolved
+        and chat_resolved
+        and think_resolved.get("provider") == "api"
+        and chat_resolved.get("provider") == "api"
+    ):
+        plan_agent = dict(resolve_slot_agent(agent, "chat"))
+        extra_fb_cands = [think_ref]
+    else:
+        plan_agent = dict(resolve_slot_agent(agent, "think"))
+        extra_fb_cands = [chat_ref]
+
     plan_agent.pop("_mode", None)
     plan_agent.pop("_workdir", None)
-    plan_agent["_min_max_tokens"] = 16384
-    plan_agent["max_tokens"] = max(int(plan_agent.get("max_tokens") or 0), 16384)
-    # Workshop planning outputs pure JSON (never runs local tools): prefer fast API chat slot as fallback
-    # before slower CLI fallbacks, and skip opencode_cli fallbacks (without --auto they block waiting on tool approval).
+    plan_agent["_min_max_tokens"] = 32768
+    plan_agent["max_tokens"] = max(int(plan_agent.get("max_tokens") or 0), 32768)
+    plan_agent["_strict_complete"] = True
+
+    # Workshop planning outputs pure JSON (never runs local tools): prefer fast API models,
+    # deduplicate against primary, and skip opencode_cli fallbacks (without --auto they block waiting on tool approval).
+    def _route_key(r_obj):
+        if not r_obj:
+            return None
+        return (r_obj.get("provider"), r_obj.get("strong") or r_obj.get("model") or r_obj.get("light"))
+
     ws_fbs = []
-    chat_ref = (agent.get("slots") or {}).get("chat")
-    chat_resolved = resolve_route_ref(chat_ref) if chat_ref else None
-    prim_key = (plan_agent.get("provider"), plan_agent.get("strong") or plan_agent.get("model") or plan_agent.get("light"))
-    if chat_resolved and chat_resolved.get("provider") in ("api", "anthropic_api", "gemini_api"):
-        chat_key = (chat_resolved.get("provider"), chat_resolved.get("strong") or chat_resolved.get("model") or chat_resolved.get("light"))
-        if chat_key != prim_key:
-            ws_fbs.append(chat_ref)
+    seen_keys = set()
+    prim_key = _route_key(plan_agent)
+    if prim_key:
+        seen_keys.add(prim_key)
+
+    for fb in extra_fb_cands:
+        if not fb:
+            continue
+        r_fb = resolve_route_ref(fb)
+        if not r_fb or r_fb.get("provider") not in ("api", "anthropic_api", "gemini_api"):
+            continue
+        fk = _route_key(r_fb)
+        if fk and fk in seen_keys:
+            continue
+        if fb not in ws_fbs:
+            ws_fbs.append(fb)
+            if fk:
+                seen_keys.add(fk)
+
     for fb in list(plan_agent.get("fallbacks") or []) + list(agent.get("fallbacks") or []):
         if fb in ws_fbs:
             continue
@@ -3726,7 +3791,12 @@ async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, tri
             continue
         if r_fb and r_fb.get("provider") == "opencode_cli" and ws_fbs:
             continue
+        fk = _route_key(r_fb)
+        if fk and fk in seen_keys:
+            continue
         ws_fbs.append(fb)
+        if fk:
+            seen_keys.add(fk)
     plan_agent["fallbacks"] = ws_fbs
 
     await emit_work_status(aid, "QUEUED", task_txt)
@@ -3799,7 +3869,7 @@ async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, tri
                     + '  "summary": "用中文简短总结完成了什么（done=true 时必填）"\n'
                     + '}\n'
                     + "约束：尽量 1~2 步内完成创建、运行和自检；生成的图片保存为 .png，网页保存为 .html 并填好 preview；不要使用 sudo。\n"
-                    + "【重要】严禁调用本地文件/终端工具，只输出纯 JSON 规划文本（所有 writes 与 commands 会由系统转发到远程 Instabox 执行）；代码力求精简实用（单文件建议 120~200 行以内），避免冗长推理。"
+                    + "【重要】严禁调用本地文件/终端工具，只输出纯 JSON 规划文本（所有 writes 与 commands 会由系统转发到远程 Instabox 执行）；单文件尽量控制在 80~160 行简洁可用版，不要写过长内联样式或冗长思考。"
                 )
                 try:
                     raw = await generate(plan_agent, prompt, "strong", task_txt)
@@ -3816,6 +3886,12 @@ async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, tri
 
                 has_work = bool(plan["writes"] or plan["commands"] or plan["preview"] or plan["publish"])
                 if not has_work:
+                    if plan.get("truncated_json") or (plan.get("parse_fallback") and not changed_set and not plan.get("summary")):
+                        step_logs.append(f"Step {step}: 模型输出未能解析为完整工坊 JSON（可能被截断）")
+                        if step < max_steps and step == 1:
+                            continue
+                        err_msg = "模型输出未形成合法完整的工坊规划 JSON"
+                        break
                     if plan["done"] or plan.get("parse_fallback"):
                         break
                     step_logs.append(f"Step {step}: 未返回 writes/commands，结束。")

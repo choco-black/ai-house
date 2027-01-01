@@ -128,8 +128,17 @@ class TestWorkshop(unittest.TestCase):
         plain = "无法生成 JSON，纯文本回复"
         p2 = h.parse_workshop_plan(plain)
         self.assertTrue(p2["parse_fallback"])
+        self.assertFalse(p2["truncated_json"])
         self.assertTrue(p2["done"])
         self.assertEqual(p2["summary"], plain)
+
+        # Truncated outer JSON containing a complete inner object must NOT be mis-parsed
+        trunc = '{"thought":"ok","writes":[{"path":"index.html","content":"<script>const x = {\\"a\\": 1};</script>'
+        p3 = h.parse_workshop_plan(trunc)
+        self.assertTrue(p3["parse_fallback"])
+        self.assertTrue(p3["truncated_json"])
+        self.assertEqual(p3["writes"], [])
+        self.assertEqual(p3["summary"], "")
 
     def test_save_and_list_commons_projects_recursive(self):
         h = self.srv.habitat
@@ -360,6 +369,85 @@ class TestWorkshop(unittest.TestCase):
                 ))
         self.assertIn("16384", str(ctx.exception))
 
+        # _strict_complete raises on finish_reason=length even with non-empty truncated content
+        class FakeTruncResp:
+            status_code = 200
+            text = ""
+
+            def json(self):
+                return {
+                    "choices": [{"finish_reason": "length", "message": {"content": '{"thought":"half"'}}],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 32768},
+                }
+
+        class FakeTruncClient:
+            def __init__(self, *a, **kw):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def post(self, *a, **kw):
+                return FakeTruncResp()
+
+        with patch.object(self.srv.httpx, "AsyncClient", FakeTruncClient):
+            with self.assertRaises(RuntimeError) as ctx2:
+                asyncio.run(self.srv.gen_api(
+                    {"provider": "api", "base_url": "https://api.example.com/v1", "max_tokens": 6000, "_min_max_tokens": 32768, "_strict_complete": True},
+                    "fast-model",
+                    "hi",
+                    "strong",
+                    "t",
+                ))
+        self.assertIn("截断", str(ctx2.exception))
+
+        # 400 max_tokens range rejection clamps to 8192 and retries once
+        posted_caps = []
+
+        class FakeClampClient:
+            def __init__(self, *a, **kw):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *a):
+                return False
+
+            async def post(self, *a, **kw):
+                cap = kw["json"]["max_tokens"]
+                posted_caps.append(cap)
+                if cap > 8192:
+                    class BadResp:
+                        status_code = 400
+                        text = "max_tokens exceeds limit 8192"
+                    return BadResp()
+
+                class OkResp:
+                    status_code = 200
+                    text = ""
+
+                    def json(self):
+                        return {
+                            "choices": [{"finish_reason": "stop", "message": {"content": "ok-clamped"}}],
+                            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                        }
+                return OkResp()
+
+        with patch.object(self.srv.httpx, "AsyncClient", FakeClampClient):
+            clamped_out = asyncio.run(self.srv.gen_api(
+                {"provider": "api", "base_url": "https://api.example.com/v1", "max_tokens": 6000, "_min_max_tokens": 32768},
+                "fast-model",
+                "hi",
+                "strong",
+                "t",
+            ))
+        self.assertEqual(clamped_out, "ok-clamped")
+        self.assertEqual(posted_caps, [32768, 6000])
+
     def test_run_workshop_task_prefers_chat_api_and_skips_opencode_cli_fallback(self):
         self.srv.CFG["routes"] = {
             "pool_api": {
@@ -385,7 +473,9 @@ class TestWorkshop(unittest.TestCase):
         captured = {}
 
         async def fake_gen(plan_agent, prompt, tier, topic):
+            captured["primary_model"] = plan_agent.get("model") or plan_agent.get("strong")
             captured["min_max_tokens"] = plan_agent.get("_min_max_tokens")
+            captured["strict_complete"] = plan_agent.get("_strict_complete")
             captured["fallbacks"] = list(plan_agent.get("fallbacks") or [])
             captured["prompt"] = prompt
             return json.dumps({
@@ -405,9 +495,74 @@ class TestWorkshop(unittest.TestCase):
             res, _ = asyncio.run(self.srv.run_workshop_task("alpha", "做个音效板", publish=False, trigger="admin", hold_lock=True))
 
         self.assertTrue(res["ok"])
-        self.assertEqual(captured["min_max_tokens"], 16384)
-        self.assertEqual(captured["fallbacks"], [{"route": "pool_api", "model": "fast-model"}])
+        self.assertEqual(captured["primary_model"], "fast-model")
+        self.assertEqual(captured["min_max_tokens"], 32768)
+        self.assertTrue(captured["strict_complete"])
+        self.assertEqual(captured["fallbacks"], [{"route": "pool_api", "model": "think-model"}])
         self.assertIn("严禁调用本地文件/终端工具", captured["prompt"])
+
+        # Explicit slots.workshop overrides both chat and think
+        self.srv.AGENTS["alpha"]["slots"]["workshop"] = {"route": "pool_api", "model": "custom-ws-model"}
+        with patch.object(self.srv.habitat, "list_remote_workshop", fake_list), \
+             patch.object(self.srv, "generate", side_effect=fake_gen):
+            res2, _ = asyncio.run(self.srv.run_workshop_task("alpha", "再测一次", publish=False, trigger="admin", hold_lock=True))
+        self.assertTrue(res2["ok"])
+        self.assertEqual(captured["primary_model"], "custom-ws-model")
+        self.assertEqual(
+            captured["fallbacks"],
+            [{"route": "pool_api", "model": "fast-model"}, {"route": "pool_api", "model": "think-model"}],
+        )
+
+    def test_generate_vision_with_string_fallback_no_crash(self):
+        img_path = self.root / "vis_test.jpg"
+        img_path.write_bytes(FAKE_JPEG)
+        self.srv.CFG["routes"] = {
+            "pool_vis": {
+                "name": "Pool Vision",
+                "provider": "api",
+                "base_url": "https://api.example.com/v1",
+                "model": "m2",
+                "vision": True,
+                "capabilities": ["text", "vision"],
+            },
+            "cli_no_vis": {
+                "name": "CLI No Vision",
+                "provider": "agy_cli",
+                "model": "cli-m",
+                "capabilities": ["text", "tools"],
+            },
+        }
+        ag = {
+            "id": "gemini_t",
+            "name": "GeminiT",
+            "provider": "gemini_api",
+            "key_env": "GEMINI_API_KEY",
+            "light": "g-flash",
+            "strong": "g-pro",
+            "vision": True,
+            "slots": {"vision": "gemini_t"},
+            "fallbacks": [{"route": "pool_vis", "model": "m2"}, "cli_no_vis"],
+        }
+        seen = []
+
+        async def fake_gemini_api(route, model, prompt, tier, topic):
+            seen.append(("gemini_api", model))
+            raise RuntimeError("boom")
+
+        async def fake_api(route, model, prompt, tier, topic):
+            seen.append(("api", model))
+            return "看到了测试图"
+
+        tok = self.srv.CURRENT_IMAGE.set(img_path)
+        try:
+            with patch.dict(self.srv.PROVIDERS, {"gemini_api": fake_gemini_api, "api": fake_api}), \
+                 patch.dict(os.environ, {"GEMINI_API_KEY": "fake-key"}):
+                out = asyncio.run(self.srv.generate(ag, "看图说话", "light", "test"))
+        finally:
+            self.srv.CURRENT_IMAGE.reset(tok)
+
+        self.assertEqual(out, "看到了测试图")
+        self.assertEqual(seen, [("gemini_api", "g-flash"), ("api", "m2")])
 
 
 if __name__ == "__main__":
