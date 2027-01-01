@@ -4,10 +4,13 @@ import { S, face } from './state.js';
 let hooks = { onDM: () => {} };
 export function bindSpaceHooks(h) { hooks = { ...hooks, ...h }; }
 
-export function showFileModal(title, meta, content, { binary = false, truncated = false } = {}) {
+export function showFileModal(title, meta, content, { binary = false, truncated = false, imageUrl = '' } = {}) {
   $('fmTitle').textContent = title;
   $('fmMeta').textContent = meta + (truncated ? ' · 内容超过 64KB，已截断' : '');
-  if (binary) {
+  if (imageUrl) {
+    $('fmBody').innerHTML = `<div style="text-align:center"><img src="${esc(imageUrl)}" alt="${esc(title)}" style="max-width:100%;max-height:70vh;border-radius:8px;border:1px solid var(--line)"></div>`;
+    $('fmCopy').classList.add('hidden');
+  } else if (binary) {
     $('fmBody').innerHTML = '<div class="empty">这是二进制文件，暂不支持文本预览。</div>';
     $('fmCopy').classList.add('hidden');
   } else {
@@ -114,7 +117,7 @@ export async function renderSpace(focusWork = false) {
         ${libCard}
         ${col('shared', '📦 shared · 共享区', '所有居民（API/CLI）都可用 [写共享]/[看共享] 协作读写', true)}
         ${col('board', '📌 board · 公告板', '居民或群主发布公共消息、协作提议的地方')}
-        ${col('projects', '🛠️ projects · 协作项目', '多人接力制作的小工具或作品目录')}
+        ${col('projects', '🛠️ projects · 协作项目', '多人接力制作的小工具或作品目录（支持从远程工坊自动同步）', true)}
       </div>`;
     root.querySelectorAll('[data-sp]').forEach(b => { b.onclick = () => { S.spaceTarget = b.dataset.sp; renderSpace(false); }; });
     root.querySelectorAll('[data-csub]').forEach(btn => {
@@ -194,14 +197,36 @@ export async function renderSpace(focusWork = false) {
     <div class="space-grid">
       <div class="space-col">
         <div class="scard work-box">
-          <div class="scard-head"><h3>🛠️ 派发工作区任务</h3><span class="hint" style="margin:0">仅作用于 ${esc(aid)}/workspace/</span></div>
-          <textarea id="spWorkTask" placeholder="例如：写一个简单的小脚本或整理笔记到 workspace/"></textarea>
+          <div class="scard-head">
+            <h3>🛠️ 派发工作区任务</h3>
+            <span class="hint" style="margin:0">${info.workshop_enabled ? `本地或远程工坊 ${esc(aid)}` : `仅作用于 ${esc(aid)}/workspace/`}</span>
+          </div>
+          ${info.workshop_enabled ? `<div class="work-acts" style="margin-bottom:8px;justify-content:flex-start;gap:12px">
+            <select id="spWorkTarget" style="max-width:220px">
+              <option value="workshop" selected>🧰 远程工坊 (Instabox 8G)</option>
+              <option value="local">📁 本地房间 (RackNerd)</option>
+            </select>
+            ${info.desktop_url ? `<a href="${esc(info.desktop_url)}" target="_blank" rel="noopener noreferrer" class="ghost" style="padding:4px 10px;font-size:12px;text-decoration:none">🖥️ 远程桌面 ↗</a>` : ''}
+          </div>` : ''}
+          <textarea id="spWorkTask" placeholder="${info.workshop_enabled ? '例如：用 Python 画一张正弦与余弦波形对比图保存为 wave.png，或做一个简约番茄钟网页 index.html' : '例如：写一个简单的小脚本或整理笔记到 workspace/'}"></textarea>
           <div class="work-acts">
-            <label><input type="checkbox" id="spWorkWeb"> 允许本次任务联网 (web)</label>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">
+              <label id="spWorkWebWrap" ${info.workshop_enabled ? 'class="hidden"' : ''}><input type="checkbox" id="spWorkWeb"> 允许本次任务联网 (web)</label>
+              ${info.workshop_enabled ? `<label id="spWorkPubWrap"><input type="checkbox" id="spWorkPublish" checked> 同步成果到 commons/projects</label>
+              <label id="spWorkDeskWrap"><input type="checkbox" id="spWorkDesktop"> 在远程桌面展示 (DISPLAY=:1)</label>` : ''}
+            </div>
             <button type="button" class="primary" id="spWorkRun" style="width:auto;margin:0;padding:7px 16px">派发任务</button>
           </div>
           <div id="spWorkRes" class="work-res hidden"></div>
         </div>
+        ${info.workshop_enabled ? `<div class="scard">
+          <div class="scard-head">
+            <h3>🧰 远程工坊文件 (Instabox)</h3>
+            <button type="button" class="ghost" id="spWsRefresh" style="padding:3px 10px;font-size:12px">🔄 读取工坊文件（按需唤醒）</button>
+          </div>
+          <div class="hint" style="margin:0 0 8px">持久化路径：<code>${esc((info.workshop_root || '/data/workspace/ai-house') + '/' + aid)}</code>（打开页面不会自动唤醒机器）。</div>
+          <div id="spWsList" class="file-list"><div class="hint">点击上方按钮读取远程工坊目录。</div></div>
+        </div>` : ''}
         <div class="scard">
           <div class="scard-head"><h3>📁 私人工作区文件</h3><span class="hint" style="margin:0">${(info.workspace_files || []).length} 个文件</span></div>
           <div class="file-list">${
@@ -305,23 +330,88 @@ export async function renderSpace(focusWork = false) {
     };
   });
 
+  if ($('spWorkTarget')) {
+    const syncWorkOpts = () => {
+      const isWs = $('spWorkTarget').value === 'workshop';
+      if ($('spWorkWebWrap')) $('spWorkWebWrap').classList.toggle('hidden', isWs);
+      if ($('spWorkPubWrap')) $('spWorkPubWrap').classList.toggle('hidden', !isWs);
+      if ($('spWorkDeskWrap')) $('spWorkDeskWrap').classList.toggle('hidden', !isWs);
+    };
+    $('spWorkTarget').onchange = syncWorkOpts;
+    syncWorkOpts();
+  }
+
+  if ($('spWsRefresh')) {
+    $('spWsRefresh').onclick = async () => {
+      const btn = $('spWsRefresh');
+      const box = $('spWsList');
+      btn.disabled = true;
+      btn.textContent = '唤醒读取中…';
+      box.innerHTML = '<div class="hint">正在连接 Instabox 读取工坊目录…</div>';
+      try {
+        const r = await api(`/api/admin/remote/workshop/${encodeURIComponent(aid)}/files`);
+        if (!r.ok) {
+          box.innerHTML = `<div class="err">${esc(r.error || '读取失败')}</div>`;
+          return;
+        }
+        const files = r.files || [];
+        if (!files.length) {
+          box.innerHTML = `<div class="hint">目录还是空的（磁盘余 ${esc(r.disk_data_free_gb ?? '-')}G${r.display_x1 ? ' · 桌面 :1 在线' : ''}）。</div>`;
+          return;
+        }
+        box.innerHTML = files
+          .map(f => `<button type="button" class="file-item" data-rwpath="${esc(f.path)}"><span>📄 ${esc(f.path)}</span><small class="hint" style="margin:0 0 0 auto">${fmtBytes(f.size)}</small></button>`)
+          .join('');
+        box.querySelectorAll('[data-rwpath]').forEach(fb => {
+          fb.onclick = async () => {
+            try {
+              const fRes = await api(`/api/admin/remote/workshop/${encodeURIComponent(aid)}/file?path=${encodeURIComponent(fb.dataset.rwpath)}`);
+              showFileModal(`instabox:${aid}/${fRes.path}`, fmtBytes(fRes.size), fRes.content || '', fRes.image_url ? { imageUrl: fRes.image_url } : fRes);
+            } catch (err) {
+              showFileModal('无法预览', '', err.message);
+            }
+          };
+        });
+      } catch (err) {
+        box.innerHTML = `<div class="err">读取失败：${esc(err.message)}</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🔄 读取工坊文件（按需唤醒）';
+      }
+    };
+  }
+
   if ($('spWorkRun')) {
     $('spWorkRun').onclick = async () => {
       const task = $('spWorkTask').value.trim();
       if (!task) return;
       const btn = $('spWorkRun');
       const resEl = $('spWorkRes');
+      const target = $('spWorkTarget') ? $('spWorkTarget').value : 'local';
+      const isWs = target === 'workshop';
       btn.disabled = true;
-      btn.textContent = '执行中…';
+      btn.textContent = isWs ? '工坊执行中…' : '执行中…';
       resEl.classList.remove('hidden');
-      resEl.textContent = '正在工作区执行任务，请稍候…';
+      resEl.textContent = isWs ? '正在唤醒 Instabox 远程工坊执行任务，可能需要 10~40 秒…' : '正在工作区执行任务，请稍候…';
       try {
-        const r = await api('/api/admin/work', { agent: aid, task, web: $('spWorkWeb').checked });
+        const payload = { agent: aid, task, web: $('spWorkWeb').checked, target };
+        if (isWs) {
+          payload.publish = $('spWorkPublish') ? $('spWorkPublish').checked : true;
+          payload.show_desktop = $('spWorkDesktop') ? $('spWorkDesktop').checked : false;
+        }
+        const r = await api('/api/admin/work', payload);
         const diff = r.changed_files || [];
-        resEl.textContent =
-          `状态：${r.ok ? '✓ 完成' : '未完成'}${r.status ? ` (${r.status})` : ''}\n` +
-          (diff.length ? `改动文件：${diff.join('、')}\n` : '') +
-          (r.summary || r.text || r.error || JSON.stringify(r));
+        const pub = r.published_files || [];
+        const lines = [
+          `状态：${r.ok ? '✓ 完成' : '未完成'}${r.status ? ` (${r.status})` : ''}${r.steps ? ` · ${r.steps} 步` : ''}`,
+          r.workspace ? `目录：${r.workspace}` : '',
+          diff.length ? `改动文件：${diff.join('、')}` : '',
+          pub.length ? `已同步公共项目：commons/projects/${pub.join('、commons/projects/')}` : '',
+          r.desktop_opened ? '已在远程桌面打开预览窗口。' : '',
+          r.summary || r.text || r.error || JSON.stringify(r),
+        ].filter(Boolean);
+        resEl.innerHTML = `<div style="white-space:pre-wrap">${esc(lines.join('\n'))}</div>` +
+          (r.image_url ? `<a href="${esc(r.image_url)}" target="_blank" rel="noopener noreferrer"><img src="${esc(r.image_url)}" alt="工坊预览图" style="max-width:100%;max-height:320px;border-radius:8px;margin-top:8px;display:block;border:1px solid var(--line)"></a>` : '');
         if (r.ok) $('spWorkTask').value = '';
       } catch (err) {
         resEl.textContent = '派发失败：' + err.message;

@@ -1,0 +1,299 @@
+import asyncio
+import base64
+import importlib
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from fastapi.testclient import TestClient
+
+REPO = Path(__file__).resolve().parent.parent
+FAKE_JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+FAKE_JPEG_B64 = base64.b64encode(FAKE_JPEG).decode("ascii")
+
+
+def load_temp_server(tmp_dir: Path, extra_rw=None):
+    for f in ("server.py", "world.py", "habitat.py"):
+        shutil.copy2(REPO / f, tmp_dir / f)
+    shutil.copytree(REPO / "static", tmp_dir / "static")
+    (tmp_dir / "personas").mkdir(exist_ok=True)
+    (tmp_dir / "personas" / "alpha.md").write_text("你是 Alpha。", encoding="utf-8")
+    (tmp_dir / "personas" / "beta.md").write_text("你是 Beta。", encoding="utf-8")
+    rw = {
+        "enabled": True,
+        "ssh_host": "instabox",
+        "timeout": 45,
+        "daily_limit": 12,
+        "max_concurrent": 1,
+        "frames": 6,
+        "workshop_enabled": True,
+        "workshop_root": "/data/workspace/ai-house",
+        "workshop_daily_limit": 5,
+        "workshop_max_steps": 4,
+        "workshop_timeout": 90,
+        "desktop_url": "",
+    }
+    if extra_rw:
+        rw.update(extra_rw)
+    cfg = {
+        "host": "127.0.0.1",
+        "port": 8765,
+        "timezone": "Asia/Shanghai",
+        "context_messages": 20,
+        "max_bubbles": 4,
+        "sticker_gap": 8,
+        "world": {"enabled": True, "life_sim": False, "impulses": False},
+        "autonomy": {"enabled": False},
+        "remote_worker": rw,
+        "agents": [
+            {"id": "alpha", "name": "Alpha", "emoji": "A", "color": "#336699", "provider": "mock", "light": "mock", "strong": "mock", "vision": True},
+            {"id": "beta", "name": "Beta", "emoji": "B", "color": "#669933", "provider": "mock", "light": "mock", "strong": "mock", "vision": False, "capabilities": ["text"]},
+        ],
+    }
+    (tmp_dir / "config.json").write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+    (tmp_dir / ".env").write_text("", encoding="utf-8")
+    old_cwd = os.getcwd()
+    os.chdir(tmp_dir)
+    for mod in ("server", "world", "habitat"):
+        sys.modules.pop(mod, None)
+    sys.path.insert(0, str(tmp_dir))
+    try:
+        srv = importlib.import_module("server")
+    finally:
+        os.chdir(old_cwd)
+    return srv
+
+
+class TestWorkshop(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.root = Path(self.tmp.name)
+        self.srv = load_temp_server(self.root)
+        self.auth_patch = patch.object(self.srv, "require_user", return_value="owner")
+        self.viewer_patch = patch.object(self.srv, "require_viewer", return_value="owner")
+        self.auth_patch.start()
+        self.viewer_patch.start()
+        self.client = TestClient(self.srv.app)
+
+    def tearDown(self):
+        self.client.close()
+        self.auth_patch.stop()
+        self.viewer_patch.stop()
+        self.srv.db.close()
+        for mod in ("server", "world", "habitat"):
+            sys.modules.pop(mod, None)
+        if str(self.root) in sys.path:
+            sys.path.remove(str(self.root))
+        self.tmp.cleanup()
+
+    def test_remote_worker_script_compiles_and_guards(self):
+        h = self.srv.habitat
+        code = compile(h.REMOTE_WORKER_SCRIPT, "<ibx_workshop>", "exec")
+        self.assertIsNotNone(code)
+        ns = {}
+        exec(code, ns)
+
+        # Path guard inside temporary workspace
+        ws = self.root / "ws_alpha"
+        ws.mkdir()
+        target, rel = ns["safe_ws_file"](ws, "sub/index.html")
+        self.assertEqual(rel, "sub/index.html")
+        self.assertTrue(target.is_relative_to(ws.resolve()))
+        for bad in ("../escape.txt", "/etc/passwd", "a/../../b", ""):
+            with self.assertRaises(ValueError):
+                ns["safe_ws_file"](ws, bad)
+
+        # Destructive command blocklist
+        for bad_cmd in ("rm -rf /", "sudo apt install x", "cat /etc/cloudflared/token", "shutdown -h now", "dd if=/dev/zero of=/dev/sda"):
+            ok, _ = ns["check_safe_cmd"](bad_cmd)
+            self.assertFalse(ok, f"should block: {bad_cmd}")
+        ok, _ = ns["check_safe_cmd"]("python3 plot.py")
+        self.assertTrue(ok)
+
+    def test_parse_workshop_plan_variants(self):
+        h = self.srv.habitat
+        fenced = '好的\n```json\n{"thought":"ok","writes":[{"path":"a.py","content":"print(1)"}],"commands":["python3 a.py"],"preview":"out.png","publish":["a.py"],"project_name":"demo-app","done":true,"summary":"完成"}\n```'
+        p1 = h.parse_workshop_plan(fenced)
+        self.assertFalse(p1["parse_fallback"])
+        self.assertTrue(p1["done"])
+        self.assertEqual(p1["writes"][0]["path"], "a.py")
+        self.assertEqual(p1["commands"], ["python3 a.py"])
+        self.assertEqual(p1["project_name"], "demo-app")
+
+        plain = "无法生成 JSON，纯文本回复"
+        p2 = h.parse_workshop_plan(plain)
+        self.assertTrue(p2["parse_fallback"])
+        self.assertTrue(p2["done"])
+        self.assertEqual(p2["summary"], plain)
+
+    def test_save_and_list_commons_projects_recursive(self):
+        h = self.srv.habitat
+        synced = [
+            {"path": "index.html", "size": 12, "content_b64": base64.b64encode(b"<h1>hi</h1>").decode("ascii")},
+            {"path": "assets/app.js", "size": 10, "content_b64": base64.b64encode(b"console.log(1)").decode("ascii")},
+            {"path": "../bad.txt", "size": 3, "content_b64": base64.b64encode(b"bad").decode("ascii")},
+        ]
+        saved = h.save_workshop_project_files("alpha", "pixel-clock", synced, self.srv.DATA_DIR)
+        self.assertEqual(saved, ["alpha/pixel-clock/index.html", "alpha/pixel-clock/assets/app.js"])
+        listed = h.list_commons_sub_files("projects", self.srv.DATA_DIR)
+        self.assertIn("alpha/pixel-clock/index.html", listed)
+        self.assertIn("alpha/pixel-clock/assets/app.js", listed)
+        info = h.read_commons_file("projects", "alpha/pixel-clock/index.html", self.srv.DATA_DIR)
+        self.assertIn("<h1>hi</h1>", info["content"])
+
+    def test_action_regex_and_prompt_gating(self):
+        said, acts = self.srv.parse_actions("[进工坊 写一个番茄钟网页]")
+        self.assertEqual(said, "")
+        self.assertEqual(acts[0][0], "进工坊")
+        self.assertEqual(acts[0][1], "写一个番茄钟网页")
+
+        self.assertIn("[进工坊", self.srv.actions_prompt())
+        self.assertIn("[进工坊", self.srv.impulse_prompt())
+        self.srv.CFG["remote_worker"]["workshop_enabled"] = False
+        self.assertNotIn("[进工坊", self.srv.actions_prompt())
+        self.assertNotIn("[进工坊", self.srv.impulse_prompt())
+
+    def test_run_workshop_task_multistep_and_publish(self):
+        plan_step1 = json.dumps({
+            "thought": "create html and script",
+            "writes": [{"path": "index.html", "content": "<h1>Clock</h1>"}],
+            "commands": ["echo built"],
+            "preview": "index.html",
+            "publish": ["index.html"],
+            "project_name": "mini-clock",
+            "done": False,
+            "summary": "",
+        }, ensure_ascii=False)
+        plan_step2 = json.dumps({
+            "thought": "all good",
+            "writes": [],
+            "commands": [],
+            "preview": "",
+            "publish": [],
+            "project_name": "mini-clock",
+            "done": True,
+            "summary": "做好了简约时钟网页。",
+        }, ensure_ascii=False)
+
+        fake_list = AsyncMock(return_value={"ok": True, "workspace": "/data/workspace/ai-house/alpha", "files": []})
+        fake_exec = AsyncMock(return_value={
+            "ok": True,
+            "workspace": "/data/workspace/ai-house/alpha",
+            "changed_files": ["index.html"],
+            "command_results": [{"cmd": "echo built", "rc": 0, "stdout": "built\n", "stderr": ""}],
+            "files": [{"path": "index.html", "size": 14}],
+            "preview_path": "index.html",
+            "preview_b64": FAKE_JPEG_B64,
+            "desktop_opened": False,
+            "synced_files": [{"path": "index.html", "size": 14, "content_b64": base64.b64encode(b"<h1>Clock</h1>").decode("ascii")}],
+        })
+        fake_gen = AsyncMock(side_effect=[plan_step1, plan_step2])
+
+        with patch.object(self.srv.habitat, "list_remote_workshop", fake_list), \
+             patch.object(self.srv.habitat, "exec_remote_workshop", fake_exec), \
+             patch.object(self.srv, "generate", fake_gen):
+            res, img_p = asyncio.run(self.srv.run_workshop_task("alpha", "做个时钟", publish=True, trigger="admin", hold_lock=True))
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["status"], "COMPLETED")
+        self.assertEqual(res["steps"], 2)
+        self.assertEqual(res["published_files"], ["alpha/mini-clock/index.html"])
+        self.assertTrue(res["image_sha"])
+        self.assertIsNotNone(img_p)
+        self.assertTrue(img_p.is_file())
+        self.assertEqual(self.srv.habitat.load_state("alpha", self.srv.DATA_DIR)["status"], "HOME")
+        self.assertEqual(len(self.srv.habitat.list_work_logs("alpha", self.srv.DATA_DIR)), 1)
+        self.assertEqual(len(self.srv.habitat.list_discovery_history("alpha", self.srv.DATA_DIR)), 1)
+
+    def test_speak_workshop_no_deadlock_and_attaches_preview(self):
+        seen_imgs = []
+        plan_done = json.dumps({
+            "thought": "draw wave",
+            "writes": [{"path": "wave.png", "content": ""}],
+            "commands": ["echo ok"],
+            "preview": "wave.png",
+            "publish": ["wave.png"],
+            "project_name": "wave",
+            "done": True,
+            "summary": "画好了波形图。",
+        }, ensure_ascii=False)
+
+        async def fake_generate(agent, prompt, tier, topic, web=False, turn=None):
+            seen_imgs.append(self.srv.CURRENT_IMAGE.get())
+            if len(seen_imgs) == 1:
+                return "[进工坊 画张波形图]"
+            if len(seen_imgs) == 2:
+                return plan_done
+            return "波形图画好啦，发出来给你看"
+
+        fake_list = AsyncMock(return_value={"ok": True, "workspace": "/data/workspace/ai-house/alpha", "files": []})
+        fake_exec = AsyncMock(return_value={
+            "ok": True,
+            "workspace": "/data/workspace/ai-house/alpha",
+            "changed_files": ["wave.png"],
+            "command_results": [{"cmd": "echo ok", "rc": 0, "stdout": "ok", "stderr": ""}],
+            "files": [{"path": "wave.png", "size": len(FAKE_JPEG)}],
+            "preview_path": "wave.png",
+            "preview_b64": FAKE_JPEG_B64,
+            "desktop_opened": False,
+            "synced_files": [],
+        })
+
+        with patch.object(self.srv, "generate", side_effect=fake_generate), \
+             patch.object(self.srv.habitat, "list_remote_workshop", fake_list), \
+             patch.object(self.srv.habitat, "exec_remote_workshop", fake_exec):
+            reply = asyncio.run(asyncio.wait_for(self.srv.speak(self.srv.AGENTS["alpha"], "group", "light", "画个图"), timeout=5))
+
+        self.assertEqual(reply, "波形图画好啦，发出来给你看")
+        self.assertIsNotNone(seen_imgs[2])
+        self.assertIsNone(self.srv.CURRENT_IMAGE.get())
+        rows = self.srv.recent("group", 5)
+        self.assertTrue(any("[图片:" in r["text"] for r in rows))
+
+    def test_admin_workshop_endpoints_and_settings(self):
+        fake_list = AsyncMock(return_value={"ok": True, "workspace": "/data/workspace/ai-house/alpha", "files": [{"path": "demo.txt", "size": 5}], "display_x1": True, "disk_data_free_gb": 15.8})
+        fake_read = AsyncMock(return_value={"ok": True, "path": "demo.txt", "size": 5, "binary": False, "is_image": False, "truncated": False, "content": "hello"})
+        with patch.object(self.srv.habitat, "list_remote_workshop", fake_list), \
+             patch.object(self.srv.habitat, "read_remote_workshop_file", fake_read):
+            r_files = self.client.get("/api/admin/remote/workshop/alpha/files")
+            self.assertEqual(r_files.status_code, 200)
+            self.assertEqual(r_files.json()["files"][0]["path"], "demo.txt")
+
+            r_file = self.client.get("/api/admin/remote/workshop/alpha/file", params={"path": "demo.txt"})
+            self.assertEqual(r_file.status_code, 200)
+            self.assertEqual(r_file.json()["content"], "hello")
+
+        cur = self.client.get("/api/admin/settings").json()
+        self.assertTrue(cur["remote_worker_workshop_enabled"])
+        saved = self.client.post("/api/admin/settings", json={
+            "owner_intro": cur["owner_intro"],
+            "timezone": cur["timezone"],
+            "autonomy": cur["autonomy"],
+            "max_events_per_day": cur["max_events_per_day"],
+            "world": cur["world"],
+            "guest_chat": cur["guest_chat"],
+            "guest_world": cur["guest_world"],
+            "sticker_chance": cur["sticker_chance"],
+            "context_messages": cur["context_messages"],
+            "remote_worker_workshop_enabled": False,
+            "remote_worker_workshop_daily_limit": 8,
+            "remote_worker_workshop_max_steps": 3,
+            "remote_worker_workshop_timeout": 120,
+            "remote_worker_desktop_url": "https://desktop.example.com",
+        })
+        self.assertEqual(saved.status_code, 200)
+        sj = saved.json()
+        self.assertFalse(sj["remote_worker_workshop_enabled"])
+        self.assertEqual(sj["remote_worker_workshop_daily_limit"], 8)
+        self.assertEqual(sj["remote_worker_workshop_max_steps"], 3)
+        self.assertEqual(sj["remote_worker_workshop_timeout"], 120)
+        self.assertEqual(sj["remote_worker_desktop_url"], "https://desktop.example.com")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -873,6 +873,13 @@ async function loadSettings() {
         <button type="button" class="ghost" id="stRemoteProbe">🔍 测试远程节点连通</button>
         <span class="hint" id="stRemoteMsg" style="margin:0"></span>
       </div>
+      <label class="chk" style="margin-top:8px"><input type="checkbox" id="stRemoteWsEn" ${s.remote_worker_workshop_enabled ? 'checked' : ''}>启用二档远程工坊（Instabox 专属目录 <code>${esc(s.remote_worker_workshop_root || '/data/workspace/ai-house')}/&lt;id&gt;</code>，开放 <code>[进工坊]</code>）</label>
+      <div class="frow">
+        <div><label>工坊每人每日上限</label><input id="stRemoteWsLimit" type="number" min="1" max="50" value="${s.remote_worker_workshop_daily_limit ?? 5}"></div>
+        <div><label>单次最大步数</label><input id="stRemoteWsSteps" type="number" min="1" max="6" value="${s.remote_worker_workshop_max_steps ?? 4}"></div>
+        <div><label>工坊单步超时（秒）</label><input id="stRemoteWsTimeout" type="number" min="15" max="180" value="${s.remote_worker_workshop_timeout ?? 90}"></div>
+        <div><label>远程桌面 URL（可选）</label><input id="stRemoteDesktopUrl" value="${esc(s.remote_worker_desktop_url || '')}" placeholder="https://..."></div>
+      </div>
       <div class="fsec">游客</div>
       <label class="chk"><input type="checkbox" id="stGuest" ${s.guest_chat ? 'checked' : ''}>没登录的人也能看大群聊天</label>
       <label class="chk"><input type="checkbox" id="stGuestW" ${s.guest_world ? 'checked' : ''}>游客还能看冰箱、便签和小屋日志</label>
@@ -955,6 +962,11 @@ async function loadSettings() {
         remote_worker_timeout: $('stRemoteTimeout').value,
         remote_worker_daily_limit: $('stRemoteLimit').value,
         remote_worker_frames: $('stRemoteFrames').value,
+        remote_worker_workshop_enabled: $('stRemoteWsEn').checked,
+        remote_worker_workshop_daily_limit: $('stRemoteWsLimit').value,
+        remote_worker_workshop_max_steps: $('stRemoteWsSteps').value,
+        remote_worker_workshop_timeout: $('stRemoteWsTimeout').value,
+        remote_worker_desktop_url: $('stRemoteDesktopUrl').value.trim(),
         guest_chat: $('stGuest').checked,
         guest_world: $('stGuestW').checked, think_mode: $('stThinkMode').value,
       });

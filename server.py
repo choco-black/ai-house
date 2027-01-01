@@ -19,7 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -1038,6 +1038,11 @@ REMOTE_ACTIONS_EXTRA = (
     "[看视频画面 链接或BV号] —— 用远程节点拉取视频分镜抽帧拼图（B站雪碧图/抽帧，或受限平台封面/页面截图）；只写这一行"
 )
 
+REMOTE_WORKSHOP_ACTION = (
+    "\n[进工坊 任务描述] —— 去 8G 远程工坊（Instabox 你的专属持久化目录，有 Python/Node/Chromium/FFmpeg/PIL/NumPy）"
+    "写代码、跑脚本、生成网页/图表/小工具；只写这一行，完成后结果、文件清单和预览图会给你看"
+)
+
 
 def remote_worker_cfg():
     rw = CFG.get("remote_worker")
@@ -1048,10 +1053,16 @@ def remote_worker_enabled():
     return bool(remote_worker_cfg().get("enabled", False))
 
 
+def workshop_enabled():
+    return bool(remote_worker_enabled() and remote_worker_cfg().get("workshop_enabled", False))
+
+
 def actions_prompt():
     base = ACTIONS if world.life_sim_enabled() else REAL_ACTIONS
     if remote_worker_enabled():
-        return base + REMOTE_ACTIONS_EXTRA
+        base += REMOTE_ACTIONS_EXTRA
+    if workshop_enabled():
+        base += REMOTE_WORKSHOP_ACTION
     return base
 
 
@@ -2778,7 +2789,7 @@ def clean(agent, text):
 
 
 TAG_RX = re.compile(r"[\[【][^\]】]*[\]】]")
-ACTION_RE = re.compile(r"^\s*[\[【]\s*(画画|拍照|发起投票|结束投票|投票|关闹钟|闹钟|群简介|改群名|点外卖|拍一拍|拍了拍|换头像|做饭|买菜|上网|查维基|找书|找歌|搜资讯|查作品|看视频画面|看网页|看视频|看书|写共享|看共享|私聊|心情|记住|撕便签|便签|布置|订购|收菜|热菜|端出来|倒掉|出门|答应|不去|取消|健身|约|喝|群|晚点睡|睡觉|搜索|去|做|吃|不说话)\s*[:：]?\s*([^\]】]*)[\]】]\s*(.*)$")
+ACTION_RE = re.compile(r"^\s*[\[【]\s*(画画|拍照|发起投票|结束投票|投票|关闹钟|闹钟|群简介|改群名|点外卖|拍一拍|拍了拍|换头像|做饭|买菜|上网|查维基|找书|找歌|搜资讯|查作品|看视频画面|看网页|看视频|看书|写共享|看共享|进工坊|私聊|心情|记住|撕便签|便签|布置|订购|收菜|热菜|端出来|倒掉|出门|答应|不去|取消|健身|约|喝|群|晚点睡|睡觉|搜索|去|做|吃|不说话)\s*[:：]?\s*([^\]】]*)[\]】]\s*(.*)$")
 # the same verbs tacked onto the end of a line ("鸡腿吃了没？[拍一拍 群主]"): still an action, not text to show
 TAIL_ACTION_RE = re.compile(r"[\[【]\s*(" + ACTION_RE.pattern.split("(", 1)[1].split(")", 1)[0]
                             + r")\s*[:：]?\s*([^\]】]*)[\]】]\s*$")
@@ -3010,12 +3021,13 @@ async def speak(agent, channel, tier, topic, extra="", hops=0):
             note_art_intent(aid, text, acts)
         except Exception as e:
             print("[art]", str(e)[:120])
-        look = next(((kind, arg or rest) for kind, arg, rest in acts if kind in ("搜索", "上网", "查维基", "看书", "看共享", "找书", "找歌", "搜资讯", "查作品", "看视频", "看网页", "看视频画面")), None)
+        look = next(((kind, arg or rest) for kind, arg, rest in acts if kind in ("搜索", "上网", "查维基", "看书", "看共享", "找书", "找歌", "搜资讯", "查作品", "看视频", "看网页", "看视频画面", "进工坊")), None)
+        workshop_preview_sha = ""
         if look:  # it looked something up: show it what it found and let it answer once more
             online = False
             act_map = {"查维基": "wiki", "上网": "web", "搜索": "search", "看书": "read", "看共享": "shared",
                        "找书": "book", "找歌": "music", "搜资讯": "news", "查作品": "media", "看视频": "video",
-                       "看网页": "webpage", "看视频画面": "video_frames"}
+                       "看网页": "webpage", "看视频画面": "video_frames", "进工坊": "workshop"}
             act_kind = act_map[look[0]]
             await emit_activity(aid, act_kind, look[1], channel=channel)
             vis_tok = None
@@ -3024,6 +3036,15 @@ async def speak(agent, channel, tier, topic, extra="", hops=0):
                 if look[0] == "查维基":
                     wiki_res = await lookup_wiki_for_resident(aid, look[1], trigger="chat")
                     more = (extra + "\n" if extra else "") + habitat.format_wiki_for_prompt(wiki_res)
+                elif look[0] == "进工坊":
+                    w_res, w_img_path = await lookup_workshop_for_resident(aid, look[1], trigger="chat", channel=channel, hold_lock=False)
+                    can_see = bool(w_img_path and agent_can_vision(agent))
+                    if can_see:
+                        vis_tok = CURRENT_IMAGE.set(w_img_path)
+                        use_vision_slot = bool((agent.get("slots") or {}).get("vision"))
+                    if w_res.get("ok") and w_res.get("image_sha"):
+                        workshop_preview_sha = str(w_res["image_sha"])
+                    more = (extra + "\n" if extra else "") + habitat.format_workshop_for_prompt(look[1], w_res, can_see_image=can_see)
                 elif look[0] in REMOTE_VERB_TO_KIND:
                     r_kind = REMOTE_VERB_TO_KIND[look[0]]
                     r_res, r_img_path = await lookup_remote_for_resident(aid, r_kind, look[1], trigger="chat")
@@ -3056,7 +3077,7 @@ async def speak(agent, channel, tier, topic, extra="", hops=0):
                     follow_slot = "web" if online else ("vision" if use_vision_slot else ("think" if tier == "strong" else "chat"))
                     follow_agent = resolve_slot_agent(agent, follow_slot)
                     text, acts = parse_actions(clean(agent, await generate(follow_agent, prompt, tier, topic, web=online, turn=turn)))
-                    acts = [a for a in acts if a[0] not in ("搜索", "上网", "查维基", "看书", "看共享", "找书", "找歌", "搜资讯", "查作品", "看视频", "看网页", "看视频画面")]
+                    acts = [a for a in acts if a[0] not in ("搜索", "上网", "查维基", "看书", "看共享", "找书", "找歌", "搜资讯", "查作品", "看视频", "看网页", "看视频画面", "进工坊")]
                 except GeminiTurnSkipped:
                     return ""
                 except Exception as e:
@@ -3068,6 +3089,8 @@ async def speak(agent, channel, tier, topic, extra="", hops=0):
                 await emit_activity(aid, "", channel=channel)
         CURRENT_CHANNEL.reset(ch_token)
         bubbles = split_bubbles(agent, channel, text, used) if text else []
+        if workshop_preview_sha and bubbles and workshop_preview_sha not in "\n".join(bubbles):
+            bubbles.append(f"[图片:{workshop_preview_sha}]")
         if bubbles:
             last_spoke[aid] = time.time()
             if channel == "group" or channel.startswith("g:"):
@@ -3315,10 +3338,38 @@ async def remote_impulse(aid, kind, query):
     return res
 
 
+async def lookup_workshop_for_resident(aid, task, *, trigger="chat", channel="", hold_lock=False):
+    """Safe wrapper for chat/impulse calls into run_workshop_task()."""
+    try:
+        return await run_workshop_task(aid, task, publish=True, show_desktop=False, trigger=trigger, channel=channel, hold_lock=hold_lock)
+    except Exception as exc:
+        return {"ok": False, "status": "FAILED", "agent": aid, "error": str(exc)[:300]}, None
+
+
+async def workshop_impulse(aid, task):
+    """Autonomous workshop tinkering triggered during a resident's own time."""
+    if aid not in AGENTS:
+        return None
+    res, _img_p = await lookup_workshop_for_resident(aid, task, trigger="impulse", hold_lock=True)
+    if not res.get("ok"):
+        return res
+    summary = str(res.get("summary") or "")[:220]
+    kv_set("feed:" + aid, json.dumps({"ts": time.time(), "text": f"[远程工坊 · {task[:40]}] {summary}"}, ensure_ascii=False))
+    if world.enabled() and random.random() < CFG.get("world", {}).get("browse_share", 0.4):
+        ch = ai_group_channel() if random.random() < 0.4 and ai_group_channel() else "group"
+        await start_talk(ch, aid, f"（你刚才自己去远程工坊折腾了「{task[:60]}」。想分享就随口说一句，不想就写 [不说话]。）", random.randint(1, 3))
+    return res
+
+
 def impulse_prompt():
     base = IMPULSE if world.life_sim_enabled() else REAL_IMPULSE
+    extras = []
     if remote_worker_enabled():
-        return base + "\n（也可使用 [看网页 网址] 或 [看视频画面 链接或BV号] 调用远程浏览器/抽帧节点。）"
+        extras.append("[看网页 网址] 或 [看视频画面 链接或BV号] 调用远程浏览器/抽帧节点")
+    if workshop_enabled():
+        extras.append("[进工坊 任务描述] 去 8G 远程工坊写代码、做网页或图表")
+    if extras:
+        return base + "\n（也可使用 " + "，或 ".join(extras) + "。）"
     return base
 
 
@@ -3348,6 +3399,9 @@ async def impulse(aid):
             if rq:
                 asyncio.create_task(world.guard(remote_impulse(aid, REMOTE_VERB_TO_KIND[kind], rq)))
             break
+    ws_q = next(((arg + " " + rest).strip() for kind, arg, rest in acts if kind == "进工坊"), "")
+    if ws_q and workshop_enabled():
+        asyncio.create_task(world.guard(workshop_impulse(aid, ws_q)))
     for kind, arg, rest in acts:
         if kind in DISCOVERY_VERB_TO_CAT:
             dq = (arg + " " + rest).strip()
@@ -3360,7 +3414,7 @@ async def impulse(aid):
     sh_q = next(((arg + " " + rest).strip() for kind, arg, rest in acts if kind == "看共享"), "")
     if any(kind == "看共享" for kind, _, _ in acts):
         asyncio.create_task(world.guard(shared_impulse(aid, sh_q)))
-    await apply_actions(agent, ch, [a for a in acts if a[0] not in ("上网", "搜索", "查维基", "看书", "看共享", "找书", "找歌", "搜资讯", "查作品", "看视频", "看网页", "看视频画面")], 1)
+    await apply_actions(agent, ch, [a for a in acts if a[0] not in ("上网", "搜索", "查维基", "看书", "看共享", "找书", "找歌", "搜资讯", "查作品", "看视频", "看网页", "看视频画面", "进工坊")], 1)
     return acts
 
 
@@ -3616,6 +3670,247 @@ async def run_work_task(aid, task, *, web=False):
                 habitat.save_state(aid, cur, DATA_DIR)
                 await emit_activity(aid, "")
                 await emit_work_status(aid, status, task, changed_files=changed_files, error=err_msg)
+
+
+async def run_workshop_task(aid, task, *, publish=False, show_desktop=False, trigger="admin", channel="", hold_lock=True):
+    """Run a bounded multi-step workshop session on the remote Instabox sandbox.
+    The resident's model thinks on RackNerd (read-only); files & commands execute inside
+    /data/workspace/ai-house/<aid>/ on Instabox with zero credentials copied remotely.
+    """
+    if aid not in AGENTS:
+        raise ValueError(f"没有这个成员：{aid}")
+    cfg = remote_worker_cfg()
+    if not (cfg.get("enabled", False) and cfg.get("workshop_enabled", False)):
+        raise RuntimeError("二档远程工坊未开启（请在控制台 → 设置 → 远程工作节点启用）")
+    task_txt = str(task or "").strip()
+    if not task_txt:
+        raise ValueError("任务描述不能为空")
+    day = diary_day()
+    limit = max(1, int(cfg.get("workshop_daily_limit", 5) or 5))
+    used = habitat.count_discovery_today(aid, day, DATA_DIR, category="workshop")
+    if used >= limit:
+        raise RuntimeError(f"今日远程工坊次数已达上限（{used}/{limit}）")
+
+    agent = AGENTS[aid]
+    max_steps = max(1, min(6, int(cfg.get("workshop_max_steps", 4) or 4)))
+    ws_root = habitat.resolve_workshop_root(cfg)
+    plan_agent = dict(resolve_slot_agent(agent, "think"))
+    plan_agent.pop("_mode", None)
+    plan_agent.pop("_workdir", None)
+    plan_agent["max_tokens"] = max(int(plan_agent.get("max_tokens") or 0), 6000)
+
+    await emit_work_status(aid, "QUEUED", task_txt)
+    async with AsyncExitStack() as stack:
+        await stack.enter_async_context(remote_semaphore())
+        if hold_lock:
+            await stack.enter_async_context(locks.setdefault(aid, asyncio.Lock()))
+        state = habitat.load_state(aid, DATA_DIR, agent)
+        state["status"] = "WORKING"
+        state["interruptible"] = False
+        state["current_goal"] = f"[工坊] {task_txt[:180]}"
+        habitat.save_state(aid, state, DATA_DIR)
+        await emit_work_status(aid, "RUNNING", task_txt)
+        await emit_activity(aid, "workshop", task_txt, channel=channel)
+
+        changed_set: list[str] = []
+        step_logs: list[str] = []
+        ws_files: list[dict] = []
+        ws_path = f"{ws_root}/{aid}"
+        preview_b64 = ""
+        preview_path = ""
+        desktop_opened = False
+        synced_raw: list[dict] = []
+        project_slug = ""
+        final_summary = ""
+        err_msg = ""
+        status = "FAILED"
+        ok = False
+        steps_done = 0
+        auto_pub_exts = (".html", ".htm", ".css", ".js", ".py", ".md", ".txt", ".json", ".svg", ".png", ".jpg", ".jpeg", ".webp")
+        ch_token = CURRENT_CHANNEL.set(f"workshop:{aid}")
+        try:
+            init_res = await habitat.list_remote_workshop(aid, cfg, limit=60)
+            if not init_res.get("ok"):
+                err_msg = str(init_res.get("error") or "无法连接远程工坊")
+                public_res = {
+                    "ok": False, "status": "FAILED", "agent": aid, "target": "workshop",
+                    "workspace": ws_path, "steps": 0, "summary": "", "changed_files": [],
+                    "published_files": [], "error": err_msg, "quota": {"used": used, "limit": limit},
+                }
+                habitat.record_work_log(aid, day, f"[远程工坊] {task_txt}", err_msg, DATA_DIR, status="FAILED")
+                habitat.record_discovery_log(aid, day, "workshop", task_txt, public_res, DATA_DIR, trigger=trigger)
+                return public_res, None
+            ws_path = str(init_res.get("workspace") or ws_path)
+            ws_files = list(init_res.get("files") or [])
+
+            for step in range(1, max_steps + 1):
+                steps_done = step
+                file_lines = "\n".join(f"- {f.get('path')} ({f.get('size')} B)" for f in ws_files[:30]) or "（目录目前是空的）"
+                hist_txt = "\n".join(step_logs[-4:]) if step_logs else "（这是第 1 步）"
+                pub_hint = "完成时请把主要成品文件列入 publish 数组以便同步到公共项目区 commons/projects/。" if publish else "如无特别需要，publish 可留空。"
+                prompt = (
+                    persona_of(agent)
+                    + f"\n\n【二档远程工坊任务 · 第 {step}/{max_steps} 步】\n"
+                    + f"你的持久化专属目录：{ws_path}（位于 8G 远程 Linux 机 Instabox）。\n"
+                    + "已安装工具：python3（PIL/numpy/requests）、uv、node/npm、gcc/g++、ffmpeg、chromium、scrot、xdotool。\n"
+                    + f"当前目录文件：\n{file_lines}\n\n"
+                    + f"任务：{task_txt}\n\n"
+                    + f"前序执行记录：\n{hist_txt}\n\n"
+                    + f"{pub_hint}\n"
+                    + "请只输出一个合法 JSON 对象（不要加多余解释文字），格式如下：\n"
+                    + '{\n'
+                    + '  "thought": "简短计划",\n'
+                    + '  "writes": [{"path": "相对路径如 index.html 或 plot.py", "content": "完整文件内容"}],\n'
+                    + '  "commands": ["在工坊目录内执行的 bash 命令，如 python3 plot.py"],\n'
+                    + '  "preview": "需要截图预览的相对路径（.html/.svg/.png/.jpg，可选）",\n'
+                    + '  "publish": ["要同步回小屋 commons/projects/ 的成品相对路径（可选）"],\n'
+                    + '  "project_name": "短英文或拼音项目名 slug（可选）",\n'
+                    + '  "done": true,\n'
+                    + '  "summary": "用中文简短总结完成了什么（done=true 时必填）"\n'
+                    + '}\n'
+                    + "约束：尽量 1~2 步内完成创建、运行和自检；生成的图片保存为 .png，网页保存为 .html 并填好 preview；不要使用 sudo。"
+                )
+                try:
+                    raw = await generate(plan_agent, prompt, "strong", task_txt)
+                except Exception as exc:
+                    err_msg = str(exc)[:320] or type(exc).__name__
+                    step_logs.append(f"Step {step}: 模型规划失败：{err_msg}")
+                    break
+
+                plan = habitat.parse_workshop_plan(raw)
+                if plan.get("project_name"):
+                    project_slug = plan["project_name"]
+                if plan.get("summary"):
+                    final_summary = plan["summary"]
+
+                has_work = bool(plan["writes"] or plan["commands"] or plan["preview"] or plan["publish"])
+                if not has_work:
+                    if plan["done"] or plan.get("parse_fallback"):
+                        break
+                    step_logs.append(f"Step {step}: 未返回 writes/commands，结束。")
+                    break
+
+                exec_pub = list(plan["publish"])
+                exec_res = await habitat.exec_remote_workshop(
+                    aid,
+                    {
+                        "writes": plan["writes"],
+                        "commands": plan["commands"],
+                        "preview": plan["preview"],
+                        "publish": exec_pub,
+                        "show_desktop": bool(show_desktop and (plan["done"] or step == max_steps)),
+                    },
+                    cfg,
+                )
+                if not exec_res.get("ok"):
+                    err_msg = str(exec_res.get("error") or "远程执行失败")
+                    step_logs.append(f"Step {step}: 远程执行失败：{err_msg}")
+                    break
+
+                ws_files = list(exec_res.get("files") or ws_files)
+                for cf in exec_res.get("changed_files") or []:
+                    if cf not in changed_set:
+                        changed_set.append(cf)
+                if exec_res.get("preview_b64"):
+                    preview_b64 = str(exec_res["preview_b64"])
+                    preview_path = str(exec_res.get("preview_path") or "")
+                if exec_res.get("desktop_opened"):
+                    desktop_opened = True
+                if exec_res.get("synced_files"):
+                    synced_raw = list(exec_res["synced_files"])
+
+                # Build compact feedback for the next step
+                cmd_snips = []
+                for cr in exec_res.get("command_results") or []:
+                    out_s = (cr.get("stdout") or "").strip()[:600]
+                    err_s = (cr.get("stderr") or "").strip()[:600]
+                    cmd_snips.append(
+                        f"  $ {cr.get('cmd')} -> rc={cr.get('rc')}"
+                        + (f"\n    stdout: {out_s}" if out_s else "")
+                        + (f"\n    stderr: {err_s}" if err_s else "")
+                    )
+                we_txt = f" 写入错误：{'; '.join(exec_res['write_errors'])}" if exec_res.get("write_errors") else ""
+                step_logs.append(
+                    f"Step {step}: 改动={exec_res.get('changed_files') or []}{we_txt}"
+                    + (("\n" + "\n".join(cmd_snips)) if cmd_snips else "")
+                )
+
+                if plan["done"]:
+                    break
+
+            # If user asked to publish but model didn't fill publish list, sync up to 4 newest small artifacts
+            if publish and not synced_raw and changed_set:
+                auto_pub = [f for f in changed_set if f.lower().endswith(auto_pub_exts)][:4]
+                if auto_pub:
+                    pub_res = await habitat.exec_remote_workshop(
+                        aid,
+                        {"writes": [], "commands": [], "preview": "", "publish": auto_pub, "show_desktop": False},
+                        cfg,
+                    )
+                    if pub_res.get("ok") and pub_res.get("synced_files"):
+                        synced_raw = list(pub_res["synced_files"])
+
+            sha, img_p = save_remote_capture(preview_b64) if preview_b64 else ("", None)
+            published_files: list[str] = []
+            if synced_raw:
+                try:
+                    published_files = habitat.save_workshop_project_files(aid, project_slug, synced_raw, DATA_DIR)
+                    if published_files:
+                        await broadcast({"type": "world"})
+                except Exception as exc:
+                    print(f"[{aid}] workshop publish:", str(exc)[:160])
+
+            if changed_set or published_files:
+                status, ok = "COMPLETED", True
+                err_msg = ""
+            elif final_summary and not err_msg:
+                status, ok = "REPLIED", True
+            else:
+                status, ok = "FAILED", False
+                err_msg = err_msg or "工坊未产生文件改动或总结"
+
+            public_res = {
+                "ok": ok,
+                "status": status,
+                "agent": aid,
+                "target": "workshop",
+                "workspace": ws_path,
+                "steps": steps_done,
+                "summary": final_summary or (step_logs[-1][:400] if step_logs else ""),
+                "changed_files": changed_set,
+                "published_files": published_files,
+                "preview_path": preview_path,
+                "desktop_opened": desktop_opened,
+                "image_sha": sha,
+                "image_url": f"/img/{sha}.jpg" if sha else "",
+                "error": err_msg,
+                "sources": ["instabox-workshop"],
+                "quota": {"used": used + 1, "limit": limit},
+            }
+            habitat.record_work_log(
+                aid,
+                day,
+                f"[远程工坊] {task_txt}",
+                public_res["summary"] or err_msg,
+                DATA_DIR,
+                status=status,
+                changed_files=published_files or changed_set,
+            )
+            habitat.record_discovery_log(aid, day, "workshop", task_txt, public_res, DATA_DIR, trigger=trigger, image_sha=sha)
+            if world.enabled() and ok:
+                world.log("work", [aid], f"{agent['name']}去远程工坊做了点东西：{task_txt[:28]}")
+            return public_res, img_p
+        finally:
+            CURRENT_CHANNEL.reset(ch_token)
+            cur = habitat.load_state(aid, DATA_DIR, agent)
+            cur["status"] = "HOME"
+            cur["interruptible"] = True
+            cur["last_goal"] = cur.get("current_goal", "")
+            cur["last_work_status"] = status
+            cur["current_goal"] = ""
+            habitat.save_state(aid, cur, DATA_DIR)
+            await emit_activity(aid, "")
+            await emit_work_status(aid, status, task_txt, changed_files=changed_set, error=err_msg)
 
 
 async def write_diary(aid, day):
@@ -6248,11 +6543,14 @@ async def admin_resident_info(aid: str, request: Request):
         "activity": activities.get(aid),
         "work_job": work_jobs.get(aid),
         "commons": {
-            sub: sorted(p.name for p in (c_base / sub).iterdir() if not p.name.startswith("."))[:50]
+            sub: habitat.list_commons_sub_files(sub, DATA_DIR, limit=80)
             for sub in ("board", "shared", "projects", "library")
         },
         "library_books": habitat.list_library_books(DATA_DIR),
         "library_progress": habitat.library_progress_map(DATA_DIR, list(AGENTS.keys())),
+        "workshop_enabled": workshop_enabled(),
+        "workshop_root": habitat.resolve_workshop_root(remote_worker_cfg()),
+        "desktop_url": str(remote_worker_cfg().get("desktop_url") or ""),
     }
 
 
@@ -6373,8 +6671,49 @@ async def admin_remote_status(request: Request):
         "timeout": int(cfg.get("timeout", 45) or 45),
         "daily_limit": int(cfg.get("daily_limit", 12) or 12),
         "frames": int(cfg.get("frames", 6) or 6),
+        "workshop_enabled": bool(cfg.get("workshop_enabled", False)),
+        "workshop_root": habitat.resolve_workshop_root(cfg),
+        "workshop_daily_limit": int(cfg.get("workshop_daily_limit", 5) or 5),
+        "workshop_max_steps": int(cfg.get("workshop_max_steps", 4) or 4),
+        "workshop_timeout": int(cfg.get("workshop_timeout", 90) or 90),
+        "desktop_url": str(cfg.get("desktop_url") or ""),
         "probe": probe,
     }
+
+
+@app.get("/api/admin/remote/workshop/{aid}/files")
+async def admin_remote_workshop_files(aid: str, request: Request):
+    require_user(request)
+    if aid not in AGENTS:
+        raise HTTPException(404, "没有这个成员")
+    cfg = remote_worker_cfg()
+    if not (cfg.get("enabled", False) or cfg.get("ssh_host")):
+        return {"ok": False, "error": "尚未配置远程节点"}
+    async with remote_semaphore():
+        return await habitat.list_remote_workshop(aid, cfg, limit=80)
+
+
+@app.get("/api/admin/remote/workshop/{aid}/file")
+async def admin_remote_workshop_file(aid: str, request: Request, path: str = ""):
+    require_user(request)
+    if aid not in AGENTS:
+        raise HTTPException(404, "没有这个成员")
+    if not str(path or "").strip():
+        raise HTTPException(400, "path 不能为空")
+    cfg = remote_worker_cfg()
+    if not (cfg.get("enabled", False) or cfg.get("ssh_host")):
+        raise HTTPException(400, "尚未配置远程节点")
+    async with remote_semaphore():
+        res = await habitat.read_remote_workshop_file(aid, path, cfg)
+    if not res.get("ok"):
+        raise HTTPException(404, str(res.get("error") or "读取失败"))
+    if res.get("is_image") and res.get("image_b64"):
+        sha, _ = save_remote_capture(res.get("image_b64"))
+        res = {k: v for k, v in res.items() if k != "image_b64"}
+        if sha:
+            res["image_sha"] = sha
+            res["image_url"] = f"/img/{sha}.jpg"
+    return res
 
 
 @app.get("/api/admin/remote/test")
@@ -6406,11 +6745,17 @@ async def admin_work(request: Request):
     aid = str(body.get("agent", "")).strip()
     task = str(body.get("task", "")).strip()
     web = bool(body.get("web", False))
+    target = str(body.get("target") or "local").strip().lower()
     if aid not in AGENTS:
         raise HTTPException(404, "没有这个成员")
     if not task:
         raise HTTPException(400, "task 不能为空")
     try:
+        if target == "workshop":
+            publish = bool(body.get("publish", True))
+            show_desktop = bool(body.get("show_desktop", False))
+            res, _ = await run_workshop_task(aid, task, publish=publish, show_desktop=show_desktop, trigger="admin", hold_lock=True)
+            return res
         return await run_work_task(aid, task, web=web)
     except RuntimeError as e:
         raise HTTPException(429, str(e))
@@ -6496,6 +6841,12 @@ def settings_view():
             "remote_worker_timeout": int(remote_worker_cfg().get("timeout", 45) or 45),
             "remote_worker_daily_limit": int(remote_worker_cfg().get("daily_limit", 12) or 12),
             "remote_worker_frames": int(remote_worker_cfg().get("frames", 6) or 6),
+            "remote_worker_workshop_enabled": bool(remote_worker_cfg().get("workshop_enabled", False)),
+            "remote_worker_workshop_root": habitat.resolve_workshop_root(remote_worker_cfg()),
+            "remote_worker_workshop_daily_limit": int(remote_worker_cfg().get("workshop_daily_limit", 5) or 5),
+            "remote_worker_workshop_max_steps": int(remote_worker_cfg().get("workshop_max_steps", 4) or 4),
+            "remote_worker_workshop_timeout": int(remote_worker_cfg().get("workshop_timeout", 90) or 90),
+            "remote_worker_desktop_url": str(remote_worker_cfg().get("desktop_url") or ""),
             "helper": CFG.get("memory", {}).get("summarizer", ""), "helper_now": helper_agent()["id"] if AGENTS else ""}
 
 
@@ -6551,7 +6902,11 @@ async def admin_settings_save(request: Request):
                 trigger_feeds = True
         if "discovery_enabled" in body:
             CFG.setdefault("discovery", {})["enabled"] = bool(body.get("discovery_enabled"))
-        if any(k in body for k in ("remote_worker_enabled", "remote_worker_host", "remote_worker_timeout", "remote_worker_daily_limit", "remote_worker_frames")):
+        if any(k in body for k in (
+            "remote_worker_enabled", "remote_worker_host", "remote_worker_timeout", "remote_worker_daily_limit", "remote_worker_frames",
+            "remote_worker_workshop_enabled", "remote_worker_workshop_root", "remote_worker_workshop_daily_limit",
+            "remote_worker_workshop_max_steps", "remote_worker_workshop_timeout", "remote_worker_desktop_url",
+        )):
             rw = CFG.setdefault("remote_worker", {})
             if "remote_worker_enabled" in body:
                 rw["enabled"] = bool(body.get("remote_worker_enabled"))
@@ -6566,6 +6921,21 @@ async def admin_settings_save(request: Request):
                 rw["daily_limit"] = clean_number(body.get("remote_worker_daily_limit"), 1, 100, 12, whole=True)
             if "remote_worker_frames" in body:
                 rw["frames"] = clean_number(body.get("remote_worker_frames"), 1, 9, 6, whole=True)
+            if "remote_worker_workshop_enabled" in body:
+                rw["workshop_enabled"] = bool(body.get("remote_worker_workshop_enabled"))
+            if "remote_worker_workshop_root" in body:
+                rw["workshop_root"] = habitat.resolve_workshop_root({"workshop_root": body.get("remote_worker_workshop_root")})
+            if "remote_worker_workshop_daily_limit" in body:
+                rw["workshop_daily_limit"] = clean_number(body.get("remote_worker_workshop_daily_limit"), 1, 50, 5, whole=True)
+            if "remote_worker_workshop_max_steps" in body:
+                rw["workshop_max_steps"] = clean_number(body.get("remote_worker_workshop_max_steps"), 1, 6, 4, whole=True)
+            if "remote_worker_workshop_timeout" in body:
+                rw["workshop_timeout"] = clean_number(body.get("remote_worker_workshop_timeout"), 15, 180, 90, whole=True)
+            if "remote_worker_desktop_url" in body:
+                du = str(body.get("remote_worker_desktop_url") or "").strip()[:240]
+                if du and not re.match(r"^https?://", du, re.I):
+                    raise HTTPException(400, "remote_worker_desktop_url 必须以 http:// 或 https:// 开头")
+                rw["desktop_url"] = du
         if any(k in body for k in ("news_feed_enabled", "news_categories", "news_slots", "news_exclude_regex", "news_custom_feeds")):
             nf = CFG.setdefault("news_feed", {})
             old_en = bool(nf.get("enabled"))

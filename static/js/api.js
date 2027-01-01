@@ -60,6 +60,7 @@ export const ACT_TEXT = {
   video: '正在看视频',
   webpage: '正在用远程浏览器看网页',
   video_frames: '正在抽帧看视频画面',
+  workshop: '正在远程工坊(Instabox)干活',
   web: '正在上网查资料',
   search: '正在翻聊天记录',
   read: '正在看书',
