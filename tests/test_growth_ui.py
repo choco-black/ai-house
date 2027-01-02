@@ -113,6 +113,39 @@ class TestGrowthUI(unittest.TestCase):
             txt = (server.ROOT / rel).read_text(encoding="utf-8")
             self.assertIsNone(re.search(r'(?<!\.)\bonclick\s*=\s*["\']', txt, flags=re.IGNORECASE), f"Inline onclick found in {rel}")
 
+    def test_is_persona_stub_and_ensure_resident_prefers_data_personas(self):
+        self.assertTrue(habitat.is_persona_stub("（人设写在 personas/minimax.md）"))
+        self.assertTrue(habitat.is_persona_stub("（完整人设在 personas/foo.md）"))
+        self.assertFalse(habitat.is_persona_stub("你是 MiniMax，大家叫你海螺。"))
+
+        aid = "newbie_test"
+        dp = self.data_dir / "personas"
+        dp.mkdir(parents=True, exist_ok=True)
+        (dp / f"{aid}.md").write_text("真实新人设内容\n", encoding="utf-8")
+        habitat.ensure_resident(
+            aid,
+            {"id": aid, "persona": f"（人设写在 personas/{aid}.md）"},
+            self.data_dir,
+            server.ROOT,
+        )
+        self.assertEqual(habitat.read_origin(aid, self.data_dir), "真实新人设内容")
+
+    def test_cognition_endpoint_falls_back_from_origin_stub_to_persona_md(self):
+        aid = next(iter(server.AGENTS.keys()))
+        home = habitat.resident_dir(aid, self.data_dir)
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "origin.md").write_text(f"（人设写在 personas/{aid}.md）\n", encoding="utf-8")
+        habitat.sync_persona(aid, "新版生效人设内容", self.data_dir)
+
+        client = TestClient(server.app)
+        with mock.patch.object(server, "DATA_DIR", self.data_dir):
+            with mock.patch.object(server, "require_user", return_value="owner"):
+                r_ok = client.get(f"/api/habitat/cognition/{aid}")
+                self.assertEqual(r_ok.status_code, 200)
+                body = r_ok.json()
+                self.assertEqual(body["persona_md"], "新版生效人设内容")
+                self.assertEqual(body["origin_md"], "新版生效人设内容")
+
 
 if __name__ == "__main__":
     unittest.main()

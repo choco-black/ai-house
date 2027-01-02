@@ -6155,9 +6155,13 @@ async def api_habitat_cognition(request: Request, aid: str, include_history_text
     now = house_now()
     today = diary_day()
     cog_cfg = CFG.get("cognition") if isinstance(CFG.get("cognition"), dict) else {}
+    active_persona = persona_of(AGENTS[aid])
+    raw_origin = habitat.read_origin(aid, DATA_DIR)
+    effective_origin = active_persona if (not raw_origin or habitat.is_persona_stub(raw_origin)) else raw_origin
     return {
         "agent": aid,
-        "origin_md": habitat.read_origin(aid, DATA_DIR),
+        "origin_md": effective_origin,
+        "persona_md": active_persona,
         "joined_day": habitat.resident_joined_day(aid, DATA_DIR),
         "today": today,
         "house_now_ts": now.timestamp(),

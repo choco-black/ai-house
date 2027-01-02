@@ -128,6 +128,14 @@ def save_state(aid: str, state: dict, data_dir: Path) -> Path:
     return _atomic_write_text(path, json.dumps(state, ensure_ascii=False, indent=2) + "\n")
 
 
+_PERSONA_STUB_RE = re.compile(r"（(?:完整)?人设(?:写在|在)\s*personas/[^）]+）")
+
+
+def is_persona_stub(text: str) -> bool:
+    """Return True if text is only a placeholder pointing to personas/<aid>.md."""
+    return bool(_PERSONA_STUB_RE.fullmatch(str(text or "").strip()))
+
+
 def ensure_resident(aid: str, agent: dict, data_dir: Path, root_dir: Path) -> Path:
     """Create the Resident Home (including self/) without overwriting existing origin.md, persona.md, or state.json."""
     home = resident_dir(aid, data_dir)
@@ -135,10 +143,16 @@ def ensure_resident(aid: str, agent: dict, data_dir: Path, root_dir: Path) -> Pa
         (home / sub).mkdir(parents=True, exist_ok=True)
     origin = home / "origin.md"
     if not origin.exists():
-        persona_file = Path(root_dir) / "personas" / f"{aid}.md"
-        if persona_file.is_file():
-            content = persona_file.read_text(encoding="utf-8", errors="replace").strip()
-        else:
+        content = ""
+        for p_file in (Path(data_dir) / "personas" / f"{aid}.md", Path(root_dir) / "personas" / f"{aid}.md"):
+            if p_file.is_file():
+                cand = p_file.read_text(encoding="utf-8", errors="replace").strip()
+                if cand:
+                    content = cand
+                    break
+        if not content:
+            content = read_persona(aid, data_dir)
+        if not content:
             content = str((agent or {}).get("persona", "")).strip()
         if content:
             _atomic_write_text(origin, content + "\n")

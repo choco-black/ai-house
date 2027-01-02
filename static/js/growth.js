@@ -140,7 +140,7 @@ function liveStatusText(aid, info) {
   return s === 'HOME' ? '独处 / 小屋内' : s;
 }
 
-function buildBaselineOptions(originMd, history) {
+function buildBaselineOptions(originMd, personaMd, history) {
   const opts = [];
   if (originMd) {
     opts.push({
@@ -148,6 +148,14 @@ function buildBaselineOptions(originMd, history) {
       label: '🌱 刚入住初始设定 (origin.md)',
       meta: '入住初始设定 · 只读基线',
       text: originMd,
+    });
+  }
+  if (personaMd && personaMd !== originMd) {
+    opts.push({
+      key: 'persona',
+      label: '📝 当前基础人设 (persona.md)',
+      meta: '当前生效基础人设',
+      text: personaMd,
     });
   }
   history.forEach((h, idx) => {
@@ -310,6 +318,7 @@ export async function renderGrowthProfile(container, aid, agent, info, hooks = {
 
   const selfMd = String(cog.self_md || '').trim();
   const originMd = String(cog.origin_md || '').trim();
+  const personaMd = String(cog.persona_md || '').trim();
   const history = Array.isArray(cog.history) ? cog.history : [];
   const goals = Array.isArray(cog.goals) ? cog.goals : [];
   const interests = Array.isArray(cog.interests) ? cog.interests : [];
@@ -340,9 +349,9 @@ export async function renderGrowthProfile(container, aid, agent, info, hooks = {
   });
 
   const srBadge = reflectStatusBadge(sr);
-  const baseOpts = buildBaselineOptions(originMd, history);
-  const defaultDiffOpen = Boolean(selfMd && (originMd || history.length >= 2));
-  const defaultBaseKey = history.length >= 2 ? 'h:0' : originMd ? 'origin' : history.length ? 'h:0' : '';
+  const baseOpts = buildBaselineOptions(originMd, personaMd, history);
+  const defaultDiffOpen = Boolean(selfMd && (originMd || personaMd || history.length >= 2));
+  const defaultBaseKey = history.length >= 2 ? 'h:0' : originMd ? 'origin' : personaMd ? 'persona' : history.length ? 'h:0' : '';
 
   const hasWakeup = Number(schedule.next_wakeup || 0) > 0;
   const wakeupStr = hasWakeup ? formatClock(schedule.next_wakeup) : '';
