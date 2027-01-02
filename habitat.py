@@ -15,6 +15,8 @@ import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from cognition import goals as cog_goals, self_model as cog_self
+
 _QUOTA_LOCK = threading.Lock()
 
 SENSITIVE_ENV_PREFIXES = (
@@ -122,9 +124,9 @@ def save_state(aid: str, state: dict, data_dir: Path) -> Path:
 
 
 def ensure_resident(aid: str, agent: dict, data_dir: Path, root_dir: Path) -> Path:
-    """Create the lean 4-part Resident Home without overwriting existing origin.md, persona.md, or state.json."""
+    """Create the Resident Home (including self/) without overwriting existing origin.md, persona.md, or state.json."""
     home = resident_dir(aid, data_dir)
-    for sub in ("memory", "relationships", "workspace"):
+    for sub in ("memory", "relationships", "workspace", "self"):
         (home / sub).mkdir(parents=True, exist_ok=True)
     origin = home / "origin.md"
     if not origin.exists():
@@ -155,16 +157,13 @@ def read_persona(aid: str, data_dir: Path) -> str:
 
 
 def sync_self_reflection(aid: str, text: str, data_dir: Path) -> Path:
-    """Write the resident's own evolving self-reflection note (self.md)."""
-    path = resident_dir(aid, data_dir) / "self.md"
-    return _atomic_write_text(path, str(text or "").strip() + "\n")
+    """Write the resident's evolving self-reflection note to both self/self.md and legacy self.md."""
+    cog_self.write_self_md(aid, text, data_dir, reason="sync", archive=False)
+    return cog_self.self_md_path(aid, data_dir)
 
 
 def read_self_reflection(aid: str, data_dir: Path) -> str:
-    path = resident_dir(aid, data_dir) / "self.md"
-    if path.is_file():
-        return path.read_text(encoding="utf-8", errors="replace").strip()
-    return ""
+    return cog_self.read_self_md(aid, data_dir)
 
 
 def sync_diary(aid: str, day: str, text: str, data_dir: Path) -> Path:
@@ -369,7 +368,7 @@ def _recent_dir_names(path: Path, limit: int = 10) -> list[str]:
     return [p.name for p in items[:limit]]
 
 
-def resident_prompt_context(aid: str, data_dir: Path, cap: int = 1400) -> str:
+def resident_prompt_context(aid: str, data_dir: Path, cap: int = 1600) -> str:
     """Return a concise prompt block summarizing goal, workspace files, commons, reading, and relationships.
 
     Returns an empty string when there is nothing meaningful to inject so minimal/test prompts stay clean.
@@ -381,7 +380,10 @@ def resident_prompt_context(aid: str, data_dir: Path, cap: int = 1400) -> str:
         sections.append(f"当前手头目标：{goal}")
     self_text = read_self_reflection(aid, data_dir)
     if self_text:
-        sections.append("自我认知：" + self_text[:300])
+        sections.append("自我认知：" + self_text[:450])
+    goals_block = cog_goals.format_goals_for_prompt(aid, data_dir)
+    if goals_block:
+        sections.append(goals_block)
     reading = state.get("reading") if isinstance(state.get("reading"), dict) else {}
     if reading:
         r_items = sorted(reading.items(), key=lambda kv: float((kv[1] or {}).get("ts", 0)), reverse=True)[:3]

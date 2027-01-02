@@ -33,6 +33,7 @@ from fastapi.staticfiles import StaticFiles
 
 import habitat
 import world
+from cognition import goals as cog_goals, reflection as cog_reflection, self_model as cog_self
 from core import events as core_events
 
 # On a Japanese/Chinese-locale Windows console (or with stdout redirected to a log) print() of Chinese text raises
@@ -3889,6 +3890,7 @@ async def maybe_summarize(channel):
 
 # ---------------------------------------------------------------- diaries: each AI's own long-term memory
 _diary_busy = set()
+_reflection_busy = set()
 
 
 def diary_day():
@@ -4412,7 +4414,10 @@ async def write_diary(aid, day):
     rows = db.execute(f"SELECT channel, sender, text, ts FROM messages WHERE channel IN ({','.join('?' * len(chans))}) "
                       "AND tier NOT IN ('error','news') AND ts>=? AND ts<? ORDER BY id", chans + [start, start + 86400]).fetchall()
     has_chat = any(r["sender"] == aid for r in rows)
-    if CFG.get("habitat", {}).get("enabled", True) is not False:
+    hab_on = CFG.get("habitat", {}).get("enabled", True) is not False
+    today_events = []
+    if hab_on:
+        today_events = core_events.list_events(aid, DATA_DIR, day=day, limit=40, newest_first=False)
         event_lines = core_events.format_daily_events_for_diary(aid, day, DATA_DIR)
         daily_acts = event_lines or habitat.collect_daily_activities(aid, day, DATA_DIR)
     else:
@@ -4430,11 +4435,19 @@ async def write_diary(aid, day):
         sections.append("今天手机上的聊天：\n" + "\n".join(lines)[-9000:])
     if daily_acts:
         sections.append("你今天自己做过的事（阅读 / 检索 / 工坊 / 工作）：\n" + "\n".join(daily_acts)[:3500])
+    if hab_on:
+        goals_ctx = cog_goals.format_goals_for_prompt(aid, DATA_DIR)
+        if goals_ctx:
+            sections.append("你目前记录的" + goals_ctx)
     agent = AGENTS[aid]
     prompt = (persona_of(agent) + "\n\n" + world_prompt() + f"\n\n今天是 {day}。下面是今天的实际记录：\n\n" + "\n\n".join(sections)
               + "\n\n睡前写今天的日记。第一人称，80 到 220 字（不要只敷衍一两个字），像真的日记：记具体发生的事、和谁说了什么、"
               "你当时的心情、没说出口的想法、明天想做的事。只写上面真的发生过的，不要编造。\n"
-              "日记写完后另起几行：今天之后你对家里谁（或群主）的看法有了变化，就各写一行“对某人：一句话”，没有就不写；"
+              "日记写完后另起几行（没有就跳过，不要硬凑）：\n"
+              "- 对家里谁（或群主）的看法有变化：写“对某人：一句话”\n"
+              "- 若有值得记下的自我观察：写“观察：一句话”（不要把接口报错/超时/网络受限当成自己的性格或能力问题）\n"
+              "- 若有想新增或更新的个人目标：写“目标：目标名 | 进行中/暂停/已完成/放弃 | 下一步”\n"
+              "- 若今天真的对某个话题产生兴趣：写“兴趣：话题 | 简短原因”\n"
               "最后一行写“心情：几个字”。")
     async with locks.setdefault(aid, asyncio.Lock()):
         await emit_activity(aid, "diary", f"写 {day} 的日记")
@@ -4450,13 +4463,14 @@ async def write_diary(aid, day):
         finally:
             CURRENT_CHANNEL.reset(ch_token)
             await emit_activity(aid, "")
+    cog_parsed = cog_reflection.parse_diary_cognition(raw)
     body = []
-    for ln in raw.splitlines():
+    for ln in cog_parsed["remaining_text"].splitlines():
         m = re.match(r"^\s*对\s*(.{1,12}?)\s*[:：]\s*(.+)$", ln)
         m2 = re.match(r"^\s*心情\s*[:：]\s*(.+)$", ln)
         if m:
             world.set_rel(aid, m.group(1), m.group(2))
-            if CFG.get("habitat", {}).get("enabled", True) is not False:
+            if hab_on:
                 habitat.sync_relationship(aid, m.group(1), m.group(2), DATA_DIR, source="diary", day=day)
         elif m2:
             world.set_mood(aid, m2.group(1))
@@ -4475,9 +4489,112 @@ async def write_diary(aid, day):
     if text:
         db.execute("INSERT OR REPLACE INTO diary(agent,day,text,ts) VALUES(?,?,?,?)", (aid, day, text, time.time()))
         db.commit()
-        if CFG.get("habitat", {}).get("enabled", True) is not False:
+        if hab_on:
             habitat.sync_diary(aid, day, text, DATA_DIR)
+            cog_reflection.apply_diary_cognition(aid, day, cog_parsed, DATA_DIR, today_events=today_events)
     kv_set(f"diary:{aid}:{day}", "done")
+
+
+async def run_self_reflection(aid: str, *, day: str = "", force: bool = False) -> dict:
+    """Run periodic self-reflection for one resident and archive versioned self.md updates."""
+    if aid not in AGENTS:
+        return {"ok": False, "error": "没有这个成员"}
+    if CFG.get("habitat", {}).get("enabled", True) is False:
+        return {"ok": False, "error": "空间系统未启用"}
+    target_day = str(day or "").strip() or diary_day()
+    cog_cfg = CFG.get("cognition") if isinstance(CFG.get("cognition"), dict) else {}
+    if not force:
+        due_info = cog_reflection.should_reflect(aid, DATA_DIR, today=target_day, cfg=cog_cfg)
+        if not due_info.get("due"):
+            return {"ok": True, "skipped": True, "agent": aid, "day": target_day, **due_info}
+    agent = AGENTS[aid]
+    lookback_days = int(cog_cfg.get("lookback_days", 14) or 14)
+    prompt = cog_reflection.build_reflection_prompt(
+        aid,
+        agent["name"],
+        persona_of(agent),
+        DATA_DIR,
+        today=target_day,
+        lookback_days=lookback_days,
+    )
+    async with locks.setdefault(aid, asyncio.Lock()):
+        await emit_activity(aid, "reflection", "整理自我认知")
+        ch_token = CURRENT_CHANNEL.set(f"reflection:{aid}")
+        try:
+            slots = agent.get("slots") if isinstance(agent.get("slots"), dict) else {}
+            slot_name = "think" if slots.get("think") else "diary"
+            refl_agent = dict(resolve_slot_agent(agent, slot_name))
+            refl_agent["_min_max_tokens"] = max(int(refl_agent.get("_min_max_tokens") or 0), 4096)
+            if int(refl_agent.get("max_tokens") or 2000) < 4096:
+                refl_agent["max_tokens"] = 4096
+            tier = "strong" if "reasoning" in route_capabilities(refl_agent) else "light"
+            raw = clean(agent, await generate(refl_agent, prompt, tier, "")).strip()
+        finally:
+            CURRENT_CHANNEL.reset(ch_token)
+            await emit_activity(aid, "")
+    parsed = cog_reflection.parse_reflection_response(raw)
+    if parsed is None:
+        return {"ok": False, "error": "反思输出解析失败，已保留原有自我认知"}
+    res = cog_reflection.apply_reflection_result(aid, target_day, parsed, DATA_DIR)
+    return {"ok": True, "skipped": False, "agent": aid, "day": target_day, **res}
+
+
+async def maybe_reflections():
+    """Trigger at most one due resident's periodic self-reflection per tick during quiet bedtime hours."""
+    if CFG.get("habitat", {}).get("enabled", True) is False:
+        return
+    if (CFG.get("cognition") or {}).get("enabled", True) is False:
+        return
+    hour, day = house_now().hour, diary_day()
+    if not (hour >= 21 or hour < 6):
+        return
+    now = time.time()
+    cog_cfg = CFG.get("cognition") if isinstance(CFG.get("cognition"), dict) else {}
+    for aid in AGENTS:
+        if aid in _reflection_busy or not asleep(aid):
+            continue
+        if kv_get(f"diary:{aid}:{day}") not in ("done", "skipped"):
+            continue
+        agent = AGENTS[aid]
+        slots = agent.get("slots") if isinstance(agent.get("slots"), dict) else {}
+        slot_name = "think" if slots.get("think") else "diary"
+        has_slot = bool(slots.get(slot_name))
+        refl_ready = (
+            any(route_health(r, agent_id=aid)["ready"] for r in effective_slot_routes(agent, slot_name))
+            if has_slot else can_talk(agent)
+        )
+        if not refl_ready:
+            continue
+        err_key = f"reflerr:{aid}:{day}"
+        err_raw = kv_get(err_key)
+        if err_raw and "|" in err_raw:
+            try:
+                cnt_s, ts_s = err_raw.split("|", 1)
+                if int(cnt_s) >= 3 or now - float(ts_s) < 1800:
+                    continue
+            except ValueError:
+                pass
+        if not cog_reflection.should_reflect(aid, DATA_DIR, today=day, cfg=cog_cfg).get("due"):
+            continue
+        _reflection_busy.add(aid)
+
+        async def _run_refl(aid=aid, day=day, err_key=err_key):
+            try:
+                res = await run_self_reflection(aid, day=day, force=False)
+                if not res.get("ok"):
+                    prev = kv_get(err_key)
+                    cnt = int(prev.split("|", 1)[0]) if prev and "|" in prev and prev.split("|", 1)[0].isdigit() else 0
+                    kv_set(err_key, f"{cnt + 1}|{time.time():.0f}")
+            except Exception as e:
+                print(f"[reflection] {aid}: {str(e)[:200]}")
+                prev = kv_get(err_key)
+                cnt = int(prev.split("|", 1)[0]) if prev and "|" in prev and prev.split("|", 1)[0].isdigit() else 0
+                kv_set(err_key, f"{cnt + 1}|{time.time():.0f}")
+            finally:
+                _reflection_busy.discard(aid)
+
+        asyncio.create_task(_run_refl())
+        break
 
 
 async def maybe_diaries():
@@ -4705,6 +4822,7 @@ async def life_loop():
             await push_house()
             await maybe_event()
             await maybe_diaries()
+            await maybe_reflections()
             await world.tick()
         except Exception as e:
             print("[life]", e)
@@ -6015,6 +6133,45 @@ async def api_habitat_events(request: Request, aid: str, day: str = "", limit: i
     }
 
 
+@app.get("/api/habitat/cognition/{aid}")
+async def api_habitat_cognition(request: Request, aid: str, include_history_text: int = 0):
+    require_user(request)
+    if aid not in AGENTS:
+        raise HTTPException(404, "没有这个成员")
+    today = diary_day()
+    cog_cfg = CFG.get("cognition") if isinstance(CFG.get("cognition"), dict) else {}
+    return {
+        "agent": aid,
+        "self_md": cog_self.read_self_md(aid, DATA_DIR),
+        "history": cog_self.list_self_history(aid, DATA_DIR, limit=30, include_text=bool(include_history_text)),
+        "goals": cog_goals.load_goals(aid, DATA_DIR),
+        "interests": cog_self.load_interests(aid, DATA_DIR),
+        "observations": cog_self.list_observations(aid, DATA_DIR, limit=50, newest_first=True),
+        "reflection_meta": cog_self.load_reflection_meta(aid, DATA_DIR),
+        "should_reflect": cog_reflection.should_reflect(aid, DATA_DIR, today=today, cfg=cog_cfg),
+        "activity_stats_14d": core_events.summarize_activity_stats(aid, DATA_DIR, days=14),
+        "activity_stats_30d": core_events.summarize_activity_stats(aid, DATA_DIR, days=30),
+    }
+
+
+@app.post("/api/habitat/cognition/{aid}/reflect")
+async def api_habitat_cognition_reflect(request: Request, aid: str):
+    require_user(request)
+    if aid not in AGENTS:
+        raise HTTPException(404, "没有这个成员")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    force = bool(body.get("force", True))
+    day = str(body.get("day", "")).strip()
+    if day and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        raise HTTPException(400, "日期格式不对")
+    return await run_self_reflection(aid, day=day, force=force)
+
+
 @app.get("/api/world")
 async def api_world(request: Request):
     owner = require_viewer(request)
@@ -7075,6 +7232,9 @@ async def admin_resident_info(aid: str, request: Request):
         "work_logs": habitat.list_work_logs(aid, DATA_DIR, limit=15),
         "self_reflection": self_text,
         "has_self_reflection": bool(self_text),
+        "goals": cog_goals.load_goals(aid, DATA_DIR),
+        "self_history_count": len(cog_self.list_self_history(aid, DATA_DIR)),
+        "reflection_meta": cog_self.load_reflection_meta(aid, DATA_DIR),
         "activity": activities.get(aid),
         "work_job": work_jobs.get(aid),
         "commons": {
