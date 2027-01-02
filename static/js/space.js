@@ -1,5 +1,6 @@
 import { $, api, esc, fmtBytes, ACT_TEXT } from './api.js';
 import { S, face } from './state.js';
+import { renderGrowthProfile, renderHouseScheduler } from './growth.js';
 
 let hooks = { onDM: () => {} };
 export function bindSpaceHooks(h) { hooks = { ...hooks, ...h }; }
@@ -125,7 +126,7 @@ export function showFileModal(
 export async function renderSpace(focusWork = false) {
   const root = $('spaceContent');
   if (!root || S.guest) return;
-  if (!S.spaceTarget || (S.spaceTarget !== '_commons' && !S.byId[S.spaceTarget])) {
+  if (!S.spaceTarget || (S.spaceTarget !== '_commons' && S.spaceTarget !== '_scheduler' && !S.byId[S.spaceTarget])) {
     S.spaceTarget = S.agents[0] ? S.agents[0].id : '_commons';
   }
 
@@ -134,15 +135,36 @@ export async function renderSpace(focusWork = false) {
     S.agents
       .map(
         a =>
-          `<button type="button" class="space-pill ${S.spaceTarget === a.id ? 'on' : ''}" data-sp="${a.id}">${face(a)}<span>${esc(a.name)}</span></button>`
+          `<button type="button" class="space-pill ${S.spaceTarget === a.id ? 'on' : ''}" data-sp="${esc(a.id)}">${face(a)}<span>${esc(a.name)}</span></button>`
       )
       .join('') +
+    `<button type="button" class="space-pill ${S.spaceTarget === '_scheduler' ? 'on' : ''}" data-sp="_scheduler"><div class="av grp">⏰</div><span>作息日程</span></button>` +
     `<button type="button" class="space-pill ${S.spaceTarget === '_commons' ? 'on' : ''}" data-sp="_commons"><div class="av grp">🏛️</div><span>公共空间 commons</span></button></div>`;
 
+  const wireStrip = () => {
+    root.querySelectorAll('[data-sp]').forEach(b => {
+      b.onclick = () => {
+        S.spaceTarget = b.dataset.sp;
+        renderSpace(false);
+      };
+    });
+  };
+
   root.innerHTML = strip + '<div class="empty">正在读取空间信息…</div>';
-  root.querySelectorAll('[data-sp]').forEach(b => {
-    b.onclick = () => { S.spaceTarget = b.dataset.sp; renderSpace(false); };
-  });
+  wireStrip();
+
+  if (S.spaceTarget === '_scheduler') {
+    root.innerHTML = strip + '<div id="spSchedBody"><div class="empty">正在读取全屋作息与预约…</div></div>';
+    wireStrip();
+    await renderHouseScheduler($('spSchedBody'), {
+      onSelectResident: aid => {
+        S.spaceTarget = aid;
+        S.spaceTab = 'growth';
+        renderSpace(false);
+      },
+    });
+    return;
+  }
 
   if (S.spaceTarget === '_commons') {
     const aid = S.agents[0]?.id;
@@ -268,12 +290,61 @@ export async function renderSpace(focusWork = false) {
 
   const aid = S.spaceTarget;
   const agent = S.byId[aid];
+  if (focusWork) S.spaceTab = 'workspace';
+  if (S.spaceTab !== 'growth' && S.spaceTab !== 'workspace') S.spaceTab = 'growth';
+
   let info;
   try { info = await api('/api/admin/resident/' + encodeURIComponent(aid)); }
   catch (err) {
     root.innerHTML = strip + `<div class="err">${esc(err.message)}</div>`;
+    wireStrip();
     return;
   }
+  if (S.spaceTarget !== aid) return;
+
+  const activeGoals = (info.goals || []).filter(g => String(g.status || 'active') === 'active').length;
+  const histCount = Number(info.self_history_count || 0);
+  const growthMetaBits = [
+    histCount > 0 ? `v${histCount}` : '',
+    activeGoals > 0 ? `${activeGoals} 目标` : '',
+  ].filter(Boolean);
+  const subtabs =
+    `<div class="space-subtabs" role="tablist" aria-label="空间视图切换">` +
+    `<div class="space-subtabs-left">` +
+    `<button type="button" role="tab" aria-selected="${S.spaceTab === 'growth'}" class="subtab ${S.spaceTab === 'growth' ? 'on' : ''}" data-sptab="growth">🌱 成长档案${growthMetaBits.length ? `<span class="subtab-meta tnum">${esc(growthMetaBits.join(' · '))}</span>` : ''}</button>` +
+    `<button type="button" role="tab" aria-selected="${S.spaceTab === 'workspace'}" class="subtab ${S.spaceTab === 'workspace' ? 'on' : ''}" data-sptab="workspace">🗂️ 房间与工坊</button>` +
+    `</div>` +
+    `<button type="button" class="ghost subtab-dm" id="spJumpDm">💬 去私聊</button>` +
+    `</div>`;
+
+  const wireSubtabs = () => {
+    wireStrip();
+    root.querySelectorAll('[data-sptab]').forEach(b => {
+      b.onclick = () => {
+        if (S.spaceTab === b.dataset.sptab) return;
+        S.spaceTab = b.dataset.sptab;
+        renderSpace(false);
+      };
+    });
+    if ($('spJumpDm')) $('spJumpDm').onclick = () => hooks.onDM(aid);
+  };
+
+  if (S.spaceTab === 'growth') {
+    root.innerHTML = strip + subtabs + '<div id="spGrowthBody"><div class="empty">正在加载成长档案…</div></div>';
+    wireSubtabs();
+    await renderGrowthProfile($('spGrowthBody'), aid, agent, info, {
+      onOpenWorkspace: () => {
+        S.spaceTab = 'workspace';
+        renderSpace(false);
+      },
+      onOpenScheduler: () => {
+        S.spaceTarget = '_scheduler';
+        renderSpace(false);
+      },
+    });
+    return;
+  }
+
   const st = info.state || {};
   const act = info.activity || S.activities[aid];
   const job = info.work_job || S.workJobs[aid];
@@ -285,14 +356,12 @@ export async function renderSpace(focusWork = false) {
 
   root.innerHTML =
     strip +
+    subtabs +
     `<div class="status-row">
       <div class="stat-card"><small>当前状态</small><b>${esc(liveText)}</b></div>
-      <div class="stat-card"><small>今日工作区次数</small><b>${esc(st.work_calls_today ?? 0)} 次</b></div>
+      <div class="stat-card"><small>今日工作区次数</small><b class="tnum">${esc(st.work_calls_today ?? 0)} 次</b></div>
       <div class="stat-card"><small>当前手头目标</small><b>${esc(st.current_goal || '暂无')}</b></div>
-      <div class="stat-card" style="display:flex;align-items:center;justify-content:space-between;gap:8px">
-        <div><small>快速跳转</small><b>${esc(agent?.name || aid)}</b></div>
-        <button type="button" class="ghost" id="spJumpDm">💬 去私聊</button>
-      </div>
+      <div class="stat-card"><small>快速跳转</small><b>${esc(agent?.name || aid)}</b></div>
     </div>
     <div class="space-grid">
       <div class="space-col">
@@ -338,8 +407,14 @@ export async function renderSpace(focusWork = false) {
       </div>
       <div class="space-col">
         <div class="scard">
-          <div class="scard-head"><h3>🪞 自我认知 (self.md)</h3><span class="hint" style="margin:0">${info.has_self_reflection ? '已建立' : '待生成'}</span></div>
-          ${info.self_reflection ? `<div class="work-res" style="margin-top:0">${esc(info.self_reflection)}</div>` : '<div class="hint">还没有自我反思笔记。后续 Phase 2 自主运行后会在这里持续演化。</div>'}
+          <div class="scard-head">
+            <h3>🪞 自我认知 (self.md)</h3>
+            <div style="display:flex;align-items:center;gap:8px">
+              <span class="hint" style="margin:0">${info.has_self_reflection ? '已建立' : '待生成'}</span>
+              <button type="button" class="ghost" id="spToGrowth" style="padding:3px 10px;font-size:12px">打开成长档案 →</button>
+            </div>
+          </div>
+          ${info.self_reflection ? `<div class="work-res" style="margin-top:0">${esc(info.self_reflection)}</div>` : '<div class="hint">还没有自我反思笔记。可在「成长档案」查看周期反思条件或手动触发整理。</div>'}
         </div>
         <div class="scard">
           <div class="scard-head"><h3>🧾 私有工作日志</h3><span class="hint" style="margin:0">${(info.work_logs || []).length} 份</span></div>
@@ -416,8 +491,13 @@ export async function renderSpace(focusWork = false) {
       </div>
     </div>`;
 
-  root.querySelectorAll('[data-sp]').forEach(b => { b.onclick = () => { S.spaceTarget = b.dataset.sp; renderSpace(false); }; });
-  if ($('spJumpDm')) $('spJumpDm').onclick = () => hooks.onDM(aid);
+  wireSubtabs();
+  if ($('spToGrowth')) {
+    $('spToGrowth').onclick = () => {
+      S.spaceTab = 'growth';
+      renderSpace(false);
+    };
+  }
 
   root.querySelectorAll('[data-wpath]').forEach(btn => {
     btn.onclick = async () => {

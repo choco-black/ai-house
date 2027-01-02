@@ -32,6 +32,7 @@ export const S = {
   photoWallHtml: '',
   consoleTab: 'routes',
   spaceTarget: '',
+  spaceTab: 'growth',
   admMembers: null,
   admRoutes: null,
 };

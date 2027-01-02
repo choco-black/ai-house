@@ -161,6 +161,55 @@ def read_persona(aid: str, data_dir: Path) -> str:
     return ""
 
 
+def read_origin(aid: str, data_dir: Path) -> str:
+    """Read immutable origin.md baseline without ever creating or overwriting it."""
+    path = resident_dir(aid, data_dir) / "origin.md"
+    if path.is_file():
+        try:
+            return path.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            return ""
+    return ""
+
+
+def resident_joined_day(aid: str, data_dir: Path) -> str:
+    """Infer earliest YYYY-MM-DD date from origin.md, state.json, diaries, and events."""
+    home = resident_dir(aid, data_dir)
+    candidates: list[str] = []
+    for fname in ("origin.md", "state.json"):
+        p = home / fname
+        if p.is_file():
+            try:
+                candidates.append(time.strftime("%Y-%m-%d", time.localtime(p.stat().st_mtime)))
+            except OSError:
+                pass
+    mem_dir = home / "memory"
+    if mem_dir.is_dir():
+        for entry in mem_dir.iterdir():
+            if not entry.is_file():
+                continue
+            m = re.fullmatch(r"(\d{4}-\d{2}-\d{2})\.md", entry.name)
+            if m:
+                candidates.append(m.group(1))
+        ev_file = mem_dir / "events.jsonl"
+        if ev_file.is_file():
+            try:
+                for raw_ln in ev_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                    raw_ln = raw_ln.strip()
+                    if not raw_ln:
+                        continue
+                    try:
+                        obj = json.loads(raw_ln)
+                    except ValueError:
+                        continue
+                    d_str = str((obj or {}).get("day") or "").strip() if isinstance(obj, dict) else ""
+                    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d_str):
+                        candidates.append(d_str)
+            except OSError:
+                pass
+    return min(candidates) if candidates else ""
+
+
 def sync_self_reflection(aid: str, text: str, data_dir: Path) -> Path:
     """Write the resident's evolving self-reflection note to both self/self.md and legacy self.md."""
     cog_self.write_self_md(aid, text, data_dir, reason="sync", archive=False)

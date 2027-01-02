@@ -6152,10 +6152,15 @@ async def api_habitat_cognition(request: Request, aid: str, include_history_text
     require_user(request)
     if aid not in AGENTS:
         raise HTTPException(404, "没有这个成员")
+    now = house_now()
     today = diary_day()
     cog_cfg = CFG.get("cognition") if isinstance(CFG.get("cognition"), dict) else {}
     return {
         "agent": aid,
+        "origin_md": habitat.read_origin(aid, DATA_DIR),
+        "joined_day": habitat.resident_joined_day(aid, DATA_DIR),
+        "today": today,
+        "house_now_ts": now.timestamp(),
         "self_md": cog_self.read_self_md(aid, DATA_DIR),
         "history": cog_self.list_self_history(aid, DATA_DIR, limit=30, include_text=bool(include_history_text)),
         "goals": cog_goals.load_goals(aid, DATA_DIR),

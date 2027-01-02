@@ -149,7 +149,7 @@ export async function switchView(view, opts = {}) {
     if (opts.resident) S.spaceTarget = opts.resident;
     $('headAv').innerHTML = '<div class="av grp">🗂️</div>';
     $('headTitle').textContent = '空间';
-    $('headSub').textContent = '私人工作区、工作日志、维基足迹与公共空间 commons';
+    $('headSub').textContent = '成长档案、自我认知演化、私人工作区、作息预约与公共空间';
     renderChannels();
     await renderSpace(Boolean(opts.focusWork));
     return;
@@ -330,10 +330,14 @@ function initGlobalEvents() {
   $('noticeGo').onclick = async () => { await switchView('console', { tab: 'members' }); quickDialog(); };
   $('noticeDemo').onclick = async () => { try { await api('/api/admin/quick', { provider: 'mock' }); } catch {} };
 
-  $('fmClose').onclick = () => {
+  const closeFileModal = () => {
     $('fileModal').classList.add('hidden');
     if ($('fmBody')) $('fmBody').innerHTML = '';
   };
+  $('fmClose').onclick = closeFileModal;
+  $('fileModal').addEventListener('click', e => {
+    if (e.target === $('fileModal')) closeFileModal();
+  });
   document.addEventListener('click', e => {
     if (!e.target.closest('#residentPopover') && !e.target.closest('[data-res]')) hideResidentPopover();
     const copyBtn = e.target.closest('[data-copy-code]');
