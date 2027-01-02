@@ -7,7 +7,7 @@ import re
 import time
 from datetime import timedelta
 
-from core import events as core_events
+from core import events as core_events, scheduler as core_scheduler
 
 S = None  # the server module, set by init()
 SEED = [("大米", 5, "斤"), ("鸡蛋", 12, "个"), ("番茄", 4, "个"), ("青菜", 2, "把"), ("土豆", 3, "个"), ("鸡胸肉", 2, "块"),
@@ -92,6 +92,7 @@ GYM = r"跑步机|瑜伽垫|哑铃|动感单车|健身|拳击|沙袋|跳绳|划�
 energy = {}       # agent -> 0..100
 _energy_at = [0.0]
 _impulse_at = [0.0]
+_scheduled_impulse_at = [0.0]
 _busy = set()
 _gaming = {}  # agent -> the "until" of the session already logged
 
@@ -821,17 +822,59 @@ def impulse_quota(aid, day):
 
 async def maybe_impulse():
     cfg, ts = S.CFG.get("world", {}), time.time()
-    if not cfg.get("impulses", True) or ts - _impulse_at[0] < cfg.get("impulse_gap_minutes", 8) * 60 \
-            or random.random() > cfg.get("impulse_chance", 0.25):
+    if not cfg.get("impulses", True):
         return
     day = S.house_now().strftime("%Y-%m-%d")
+    sched_cfg = cfg.get("scheduler") if isinstance(cfg.get("scheduler"), dict) else {}
+    hab_on = S.CFG.get("habitat", {}).get("enabled", True) is not False
+    house_cap = int(sched_cfg.get("max_house_impulses_per_day", 0) or 0)
+    if house_cap > 0 and int(S.kv_get(f"impulse_house:{day}") or 0) >= house_cap:
+        return
     free = [a for a in at_home() if can_talk_id(a) and int(S.kv_get(f"impulse:{a}:{day}") or 0) < impulse_quota(a, day)
             and not (a in S.locks and S.locks[a].locked())]
     if not free:
         return
-    aid = random.choice(free)
+    if hab_on:
+        core_scheduler.expire_stale_wakeups(
+            list(S.AGENTS.keys()),
+            S.DATA_DIR,
+            now_ts=ts,
+            max_overdue_hours=float(sched_cfg.get("max_overdue_hours", 12.0) or 12.0),
+        )
+        # Tier 1: Due personal wakeups bypass random impulse_chance.
+        due = core_scheduler.pick_due_wakeup(free, S.DATA_DIR, now_ts=ts)
+        sched_gap = max(0, int(sched_cfg.get("scheduled_min_gap_seconds", 180)))
+        burst_guard = min(60, max(0, int(cfg.get("impulse_gap_minutes", 8) * 60)))
+        if due and (ts - _scheduled_impulse_at[0] >= sched_gap) and (ts - _impulse_at[0] >= burst_guard):
+            aid = due["agent"]
+            reason = core_scheduler.consume_wakeup(aid, S.DATA_DIR, now_ts=ts)
+            _scheduled_impulse_at[0] = ts
+            _impulse_at[0] = ts
+            S.kv_set(f"impulse:{aid}:{day}", int(S.kv_get(f"impulse:{aid}:{day}") or 0) + 1)
+            S.kv_set(f"impulse_house:{day}", int(S.kv_get(f"impulse_house:{day}") or 0) + 1)
+            asyncio.create_task(guard(S.impulse(aid, wakeup_reason=reason)))
+            return
+    if ts - _impulse_at[0] < cfg.get("impulse_gap_minutes", 8) * 60 \
+            or random.random() > cfg.get("impulse_chance", 0.25):
+        return
+    if hab_on:
+        used_map = {a: int(S.kv_get(f"impulse:{a}:{day}") or 0) for a in free}
+        picked = core_scheduler.pick_fair_candidate(
+            free,
+            S.DATA_DIR,
+            now_ts=ts,
+            quota_used_map=used_map,
+            starvation_hours=float(sched_cfg.get("starvation_hours", 10.0) or 10.0),
+        )
+        if not picked:
+            return
+        aid = picked[0]
+        core_scheduler.mark_impulse_run(aid, S.DATA_DIR, now_ts=ts, scheduled=False)
+    else:
+        aid = random.choice(free)
     _impulse_at[0] = ts
     S.kv_set(f"impulse:{aid}:{day}", int(S.kv_get(f"impulse:{aid}:{day}") or 0) + 1)
+    S.kv_set(f"impulse_house:{day}", int(S.kv_get(f"impulse_house:{day}") or 0) + 1)
     asyncio.create_task(guard(S.impulse(aid)))
 
 

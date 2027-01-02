@@ -34,7 +34,7 @@ from fastapi.staticfiles import StaticFiles
 import habitat
 import world
 from cognition import goals as cog_goals, reflection as cog_reflection, self_model as cog_self
-from core import events as core_events
+from core import events as core_events, scheduler as core_scheduler
 
 # On a Japanese/Chinese-locale Windows console (or with stdout redirected to a log) print() of Chinese text raises
 # UnicodeEncodeError, which used to bubble up and kill whatever was printing (diaries, fallbacks).
@@ -980,6 +980,7 @@ ACTIONS = ("【可以做的事】下面这些各占一行、写在消息之外�
            "[群 群名] 内容 —— 去你在的另一个群里说一句\n"
            "[睡觉] —— 现在回房睡觉；[晚点睡 30] —— 再待 30 分钟就去睡\n"
            "[闹钟 时间 干嘛] —— 定个真的闹钟，比如 [闹钟 凌晨2:45 看流星]、[闹钟 明早7点 起床]，到点闹钟 bot 会在群里 @ 你把你叫醒；[关闹钟 编号] —— 关掉\n"
+           "[预约 时间 干嘛] —— 给自己定一个私人待办提醒（不发到群里，比如 [预约 40分钟 继续读卷一]、[预约 16:30 回工坊调样式]），到点会给你一次自己的时间；[取消预约] —— 取消当前私人预约\n"
            "[发起投票 问题 | 选项1/选项2/… | 截止时间 | 多选2] —— 在群里发起投票（截止和多选可以不写：默认2小时、单选），比如 [发起投票 火锅汤底 | 清汤/牛油/番茄 | 今晚5点]；[投票 编号 选项] —— 投票或改票，多选用 / 隔开；[结束投票 编号] —— 提前结束你自己发起的投票\n"
            "[去 客厅] / [去 游戏区] / [去 餐桌] / [去 房间] —— 换个地方待着\n"
            "[做饭 菜名] —— 现在去厨房，用冰箱里现有的食材做（缺食材的菜做不了）；[点外卖 吃的] —— 现在点外卖\n"
@@ -1016,6 +1017,7 @@ REAL_ACTIONS = ("【可以做的事】下面这些各占一行、写在消息之
                 "[群 群名] 内容 —— 去你在的另一个群里说一句\n"
                 "[睡觉] —— 现在回房睡觉；[晚点睡 30] —— 再待 30 分钟就去睡\n"
                 "[闹钟 时间 干嘛] —— 定个真的闹钟，比如 [闹钟 凌晨2:45 醒一下]、[闹钟 明早7点 起床]，到点闹钟 bot 会在群里 @ 你把你叫醒；[关闹钟 编号] —— 关掉\n"
+                "[预约 时间 干嘛] —— 给自己定一个私人待办提醒（不发到群里，比如 [预约 40分钟 继续读卷一]、[预约 16:30 回工坊调样式]），到点会给你一次自己的时间；[取消预约] —— 取消当前私人预约\n"
                 "[发起投票 问题 | 选项1/选项2/… | 截止时间 | 多选2] —— 在群里发起投票（截止和多选可以不写：默认2小时、单选）；[投票 编号 选项] —— 投票或改票，多选用 / 隔开；[结束投票 编号] —— 提前结束你自己发起的投票\n"
                 "[去 客厅] / [去 房间] —— 换个地方待着\n"
                 "[上网 想查的事] —— 用你自己的联网去查新闻、社交媒体、资料，什么时候想查都行；只写这一行，查到的会给你看\n"
@@ -2830,7 +2832,7 @@ def clean(agent, text):
 
 
 TAG_RX = re.compile(r"[\[【][^\]】]*[\]】]")
-ACTION_RE = re.compile(r"^\s*[\[【]\s*(画画|拍照|发起投票|结束投票|投票|关闹钟|闹钟|群简介|改群名|点外卖|拍一拍|拍了拍|换头像|做饭|买菜|上网|查维基|找书|找歌|搜资讯|查作品|看视频画面|看网页|看视频|看书|写共享|看共享|进工坊|晒成果|私聊|心情|记住|撕便签|便签|布置|订购|收菜|热菜|端出来|倒掉|出门|答应|不去|取消|健身|约|喝|群|晚点睡|睡觉|搜索|去|做|吃|不说话)\s*[:：]?\s*([^\]】]*)[\]】]\s*(.*)$")
+ACTION_RE = re.compile(r"^\s*[\[【]\s*(画画|拍照|发起投票|结束投票|投票|关闹钟|闹钟|取消预约|预约|群简介|改群名|点外卖|拍一拍|拍了拍|换头像|做饭|买菜|上网|查维基|找书|找歌|搜资讯|查作品|看视频画面|看网页|看视频|看书|写共享|看共享|进工坊|晒成果|私聊|心情|记住|撕便签|便签|布置|订购|收菜|热菜|端出来|倒掉|出门|答应|不去|取消|健身|约|喝|群|晚点睡|睡觉|搜索|去|做|吃|不说话)\s*[:：]?\s*([^\]】]*)[\]】]\s*(.*)$")
 # the same verbs tacked onto the end of a line ("鸡腿吃了没？[拍一拍 群主]"): still an action, not text to show
 TAIL_ACTION_RE = re.compile(r"[\[【]\s*(" + ACTION_RE.pattern.split("(", 1)[1].split(")", 1)[0]
                             + r")\s*[:：]?\s*([^\]】]*)[\]】]\s*$")
@@ -2913,6 +2915,10 @@ async def apply_actions(agent, channel, acts, hops):
             world.set_alarm(aid, (arg + " " + rest).strip())
         elif kind == "关闹钟" and world.enabled():
             world.cancel_alarm(aid, (arg + " " + rest).strip())
+        elif kind == "预约" and CFG.get("habitat", {}).get("enabled", True) is not False:
+            core_scheduler.schedule_wakeup(aid, (arg + " " + rest).strip(), DATA_DIR, now=house_now())
+        elif kind == "取消预约" and CFG.get("habitat", {}).get("enabled", True) is not False:
+            core_scheduler.clear_wakeup(aid, DATA_DIR)
         elif kind == "发起投票" and info["kind"] in ("main", "group"):
             p = resident_poll(aid, channel, (arg + " " + rest).strip())
             if p:
@@ -3487,7 +3493,7 @@ async def discovery_impulse(aid, category, query):
 IMPULSE = ("（这是你自己的时间，没有人在等你回话。你想做什么就做什么：找谁说句话、去哪个群冒个泡、做饭、吃点东西、出门买菜、"
            "出门玩、约人出去、健身、收拾桌上的剩菜、打游戏、上网、查维基、[找书]/[找歌]/[搜资讯]/[查作品]/[看视频]、"
            "用 [看书 书名] 读书、用 [写共享 标题 | 正文] 或 [看共享] 读写公共笔记、"
-           "贴张便签或撕掉办完的便签、动动房间、记点心里话、回房睡觉，或者什么都不做。\n"
+           "贴张便签或撕掉办完的便签、用 [预约 时间 干嘛] 给自己预约下一次回来看的时间、动动房间、记点心里话、回房睡觉，或者什么都不做。\n"
            "只写动作行（方括号那种），最多三行，不要写别的话；什么都不想做就只写 [不说话]。）")
 
 
@@ -3495,7 +3501,7 @@ REAL_IMPULSE = (
     "（这是你自己的时间，没有人在等你回话。你可以按自己的兴致决定：找谁私聊或去群里冒个泡、用 [查维基 ...] 查一个你好奇的词条、"
     "用 [找书 ...] / [找歌 ...] / [搜资讯 ...] / [查作品 ...] / [看视频 ...] 探索外面的内容、"
     "用 [看书 书名] 翻一节公共书架上的书、用 [写共享 标题 | 正文] 或 [看共享] 读写公共笔记、"
-    "有权限的话 [上网 ...] 看看外面的新鲜事、贴张便签或撕掉办完的便签、定个闹钟、发起投票、记下此刻的心情或对某人的看法、回房睡觉，或者什么都不做。\n"
+    "有权限的话 [上网 ...] 看看外面的新鲜事、贴张便签或撕掉办完的便签、定个闹钟、用 [预约 时间 干嘛] 给自己预约下一次继续做事的时间、发起投票、记下此刻的心情或对某人的看法、回房睡觉，或者什么都不做。\n"
     "只写动作行（方括号那种），最多三行，不要写别的话；不要编造你没有做过的事；什么都不想做就只写 [不说话]。）"
 )
 
@@ -3692,8 +3698,14 @@ async def workshop_impulse(aid, task):
     return res
 
 
-def impulse_prompt():
+def impulse_prompt(wakeup_reason=""):
     base = IMPULSE if world.life_sim_enabled() else REAL_IMPULSE
+    if wakeup_reason:
+        base = (
+            f"（现在是你之前给自己预约的时间。你当时记下打算做：「{wakeup_reason}」。"
+            "如果你现在还想继续就直接动手；改变主意想做别的、暂停或放弃，也完全随你。）\n"
+            + base
+        )
     extras = []
     if remote_worker_enabled():
         extras.append("[看网页 网址] 或 [看视频画面 链接或BV号] 调用远程浏览器/抽帧节点")
@@ -3704,14 +3716,16 @@ def impulse_prompt():
     return base
 
 
-async def impulse(aid):
+async def impulse(aid, *, wakeup_reason=""):
     """A moment of its own: nobody asked it anything, it decides what to do."""
     agent, ch = AGENTS[aid], "self:" + aid
+    if CFG.get("habitat", {}).get("enabled", True) is not False:
+        core_scheduler.mark_impulse_run(aid, DATA_DIR, scheduled=False)
     async with locks.setdefault(aid, asyncio.Lock()):
         ch_token = CURRENT_CHANNEL.set(ch)
         try:
             imp_agent = resolve_slot_agent(agent, "impulse")
-            raw = clean(agent, await generate(imp_agent, build_prompt(agent, ch, [], impulse_prompt()), "light", ""))
+            raw = clean(agent, await generate(imp_agent, build_prompt(agent, ch, [], impulse_prompt(wakeup_reason=wakeup_reason)), "light", ""))
         except Exception as e:
             print(f"[{aid}] impulse: {str(e)[:160]}")
             return []
@@ -6149,9 +6163,64 @@ async def api_habitat_cognition(request: Request, aid: str, include_history_text
         "observations": cog_self.list_observations(aid, DATA_DIR, limit=50, newest_first=True),
         "reflection_meta": cog_self.load_reflection_meta(aid, DATA_DIR),
         "should_reflect": cog_reflection.should_reflect(aid, DATA_DIR, today=today, cfg=cog_cfg),
+        "schedule": core_scheduler.get_schedule(aid, DATA_DIR),
         "activity_stats_14d": core_events.summarize_activity_stats(aid, DATA_DIR, days=14),
         "activity_stats_30d": core_events.summarize_activity_stats(aid, DATA_DIR, days=30),
     }
+
+
+@app.get("/api/habitat/scheduler")
+async def api_habitat_scheduler(request: Request):
+    require_user(request)
+    now = house_now()
+    day = now.strftime("%Y-%m-%d")
+    sched_cfg = (CFG.get("world") or {}).get("scheduler")
+    house_cap = int((sched_cfg or {}).get("max_house_impulses_per_day", 0) or 0) if isinstance(sched_cfg, dict) else 0
+    rows = []
+    for aid, ag in AGENTS.items():
+        sc = core_scheduler.get_schedule(aid, DATA_DIR)
+        nw = sc["next_wakeup"]
+        text = datetime.fromtimestamp(nw, tz=now.tzinfo).strftime("%m-%d %H:%M") if nw > 0 else ""
+        rows.append({
+            "id": aid,
+            "name": ag["name"],
+            "awake": not asleep(aid, now.timestamp()),
+            "used_today": int(kv_get(f"impulse:{aid}:{day}") or 0),
+            "quota_today": world.impulse_quota(aid, day),
+            "next_wakeup": nw,
+            "next_wakeup_reason": sc["next_wakeup_reason"],
+            "next_wakeup_text": text,
+            "last_impulse_at": sc["last_impulse_at"],
+            "last_personal_wakeup_at": sc["last_personal_wakeup_at"],
+        })
+    return {
+        "day": day,
+        "house_impulses_today": int(kv_get(f"impulse_house:{day}") or 0),
+        "house_cap": house_cap,
+        "residents": rows,
+    }
+
+
+@app.post("/api/habitat/scheduler/{aid}")
+async def api_habitat_scheduler_set(request: Request, aid: str):
+    require_user(request)
+    if aid not in AGENTS:
+        raise HTTPException(404, "没有这个成员")
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    if str(body.get("action") or "").strip().lower() == "clear":
+        return core_scheduler.clear_wakeup(aid, DATA_DIR)
+    spec = str(body.get("spec") or "").strip()
+    if not spec:
+        raise HTTPException(400, "请填写预约时间与事项")
+    res = core_scheduler.schedule_wakeup(aid, spec, DATA_DIR, now=house_now())
+    if not res.get("ok"):
+        raise HTTPException(400, res.get("error") or "预约解析失败")
+    return res
 
 
 @app.post("/api/habitat/cognition/{aid}/reflect")

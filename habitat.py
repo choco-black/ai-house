@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from cognition import goals as cog_goals, self_model as cog_self
+from core import scheduler as core_scheduler
 
 _QUOTA_LOCK = threading.Lock()
 
@@ -88,6 +89,10 @@ def default_state(aid: str, agent: dict | None = None) -> dict:
         "status": "HOME",
         "interruptible": True,
         "next_wakeup": 0,
+        "next_wakeup_reason": "",
+        "next_wakeup_set_at": 0,
+        "last_impulse_at": 0,
+        "last_personal_wakeup_at": 0,
         "current_goal": "",
         "last_goal": "",
         "last_work_status": "",
@@ -384,6 +389,9 @@ def resident_prompt_context(aid: str, data_dir: Path, cap: int = 1600) -> str:
     goals_block = cog_goals.format_goals_for_prompt(aid, data_dir)
     if goals_block:
         sections.append(goals_block)
+    sched_line = core_scheduler.format_schedule_for_prompt(aid, data_dir)
+    if sched_line:
+        sections.append(sched_line)
     reading = state.get("reading") if isinstance(state.get("reading"), dict) else {}
     if reading:
         r_items = sorted(reading.items(), key=lambda kv: float((kv[1] or {}).get("ts", 0)), reverse=True)[:3]
